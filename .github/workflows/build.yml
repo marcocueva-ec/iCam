@@ -1,4 +1,4 @@
-name: Build iCam APK
+name: Build iCam
 
 on:
   push:
@@ -23,13 +23,15 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
+      - name: Build iCam APK
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m"
-        run: gradle assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+        run: |
+          gradle assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/iCam.apk
 
       - name: Upload iCam APK
         uses: actions/upload-artifact@v4
         with:
-          name: iCam-v2-full-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: iCam
+          path: app/build/outputs/apk/debug/iCam.apk

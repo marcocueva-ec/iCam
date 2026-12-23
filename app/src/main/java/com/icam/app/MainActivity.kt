@@ -2,6 +2,7 @@ package com.icam.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -25,6 +26,7 @@ class MainActivity : ComponentActivity() {
 
     private val hasCameraPermission = mutableStateOf(false)
     private val volumeTrigger = mutableIntStateOf(0)
+    private val burstTrigger = mutableIntStateOf(0)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -41,15 +43,24 @@ class MainActivity : ComponentActivity() {
             PackageManager.PERMISSION_GRANTED
         hasCameraPermission.value = granted
 
-        if (!granted) {
-            permissionLauncher.launch(
-                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-            )
+        val permsToRequest = buildList {
+            add(Manifest.permission.CAMERA)
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
         }
+        permissionLauncher.launch(permsToRequest.toTypedArray())
 
         setContent {
             if (hasCameraPermission.value) {
-                ICamScreen(volumeTrigger = volumeTrigger.intValue)
+                ICamScreen(
+                    volumeTrigger = volumeTrigger.intValue,
+                    burstTrigger = burstTrigger.intValue
+                )
             } else {
                 Box(
                     modifier = Modifier.fillMaxSize().background(Color.Black),
@@ -62,11 +73,20 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (hasCameraPermission.value) {
+        if (!hasCameraPermission.value) return super.onKeyDown(keyCode, event)
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if ((event?.repeatCount ?: 0) == 0) {
                 volumeTrigger.intValue++
-                return true
+            } else {
+                burstTrigger.intValue++
             }
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if ((event?.repeatCount ?: 0) == 0) {
+                volumeTrigger.intValue++
+            }
+            return true
         }
         return super.onKeyDown(keyCode, event)
     }

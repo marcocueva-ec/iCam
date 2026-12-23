@@ -13,6 +13,7 @@ import android.hardware.camera2.*
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.hardware.camera2.params.TonemapCurve
 import android.media.Image
 import android.media.ImageReader
 import android.media.MediaRecorder
@@ -67,15 +68,15 @@ class Camera2Engine(
     private var currentMode: CameraMode = CameraMode.PHOTO
     private var activeFormat: CaptureFormat = CaptureFormat.HEIF
     private var activeResolution: PhotoResolution = PhotoResolution.MP12
-    private var activeVideoQuality: VideoQuality = VideoQuality.UHD_4K_30
     private var activeImageFormat: Int = ImageFormat.JPEG
     private var activeAspectRatio: AspectRatioMode = AspectRatioMode.RATIO_4_3
     private var activeStyle: PhotographicStyle = PhotographicStyle.STANDARD
     private var activeStyleTone: Float = 0f
     private var activeStyleColor: Float = 0f
+    private var activeStylePalette: Float = 0.75f
     private var activePortraitFStop: Float = 2.8f
     private var activePortraitLighting: PortraitLighting = PortraitLighting.NATURAL
-    private var mirrorFront: Boolean = true
+    private var settings: ICamSettings = ICamSettings()
     private var isFrontActive: Boolean = false
 
     private var currentZoomRatio: Float = 1.0f
@@ -84,7 +85,6 @@ class Camera2Engine(
     private var aeAfLocked: Boolean = false
     private var isRecordingVideo: Boolean = false
 
-    // Synchronized RAW capture pairing
     private val rawLock = Any()
     private var pendingRawImage: Image? = null
     private var pendingRawResult: TotalCaptureResult? = null
@@ -120,24 +120,34 @@ class Camera2Engine(
         }
     }
 
-    fun updateProcessingParams(
+    fun updateRuntimeParams(
+        newSettings: ICamSettings,
         aspect: AspectRatioMode,
         style: PhotographicStyle,
         tone: Float,
         color: Float,
+        palette: Float,
         fStop: Float,
-        lighting: PortraitLighting,
-        mirrorSelfie: Boolean,
-        videoQuality: VideoQuality
+        lighting: PortraitLighting
     ) {
+        settings = newSettings
         activeAspectRatio = aspect
         activeStyle = style
         activeStyleTone = tone
         activeStyleColor = color
+        activeStylePalette = palette
         activePortraitFStop = fStop
         activePortraitLighting = lighting
-        mirrorFront = mirrorSelfie
-        activeVideoQuality = videoQuality
+
+        // Live-refresh camera request parameters (stabilization, WB lock, Log curve, distortion correction)
+        val builder = previewRequestBuilder
+        val session = captureSession
+        if (builder != null && session != null && !isRecordingVideo) {
+            try {
+                applyCommonParameters(builder, forVideo = isVideoMode())
+                session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+            } catch (_: Exception) {}
+        }
     }
 
     fun start() {
@@ -151,9 +161,7 @@ class Camera2Engine(
         if (isRecordingVideo) stopRecording()
         closeCamera()
         backgroundThread?.quitSafely()
-        try {
-            backgroundThread?.join()
-        } catch (_: InterruptedException) {}
+        try { backgroundThread?.join() } catch (_: InterruptedException) {}
         backgroundThread = null
         backgroundHandler = null
     }
@@ -163,6 +171,7 @@ class Camera2Engine(
         view: TextureView,
         mode: CameraMode,
         lens: LensChoice,
+        initialZoom: Float,
         format: CaptureFormat,
         resolution: PhotoResolution,
         flash: FlashMode
@@ -181,7 +190,7 @@ class Camera2Engine(
             LensChoice.MAIN, LensChoice.TELE_2X -> mainCameraId
         }
         currentCameraId = targetId
-        currentZoomRatio = if (lens == LensChoice.TELE_2X) 2.0f else 1.0f
+        currentZoomRatio = if (lens == LensChoice.ULTRA_WIDE) 1.0f else initialZoom.coerceAtLeast(1.0f)
 
         closeCamera()
         start()
@@ -193,12 +202,10 @@ class Camera2Engine(
                     cameraDevice = camera
                     createPreviewSession()
                 }
-
                 override fun onDisconnected(camera: CameraDevice) {
                     camera.close()
                     cameraDevice = null
                 }
-
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     cameraDevice = null
@@ -210,25 +217,19 @@ class Camera2Engine(
         }
     }
 
-    /**
-     * Eliminates 16:9 / 1:1 squeeze by applying exact center-crop Matrix transform on TextureView.
-     */
     fun configureTransform(viewWidth: Int, viewHeight: Int) {
         val tv = textureView ?: return
         if (viewWidth <= 0 || viewHeight <= 0) return
 
-        // Sensor buffer is landscape (e.g. 1440x1080); in portrait its natural ratio is height/width
         val bufferPortraitRatio = currentPreviewSize.height.toFloat() / currentPreviewSize.width.toFloat()
         val viewRatio = viewWidth.toFloat() / viewHeight.toFloat()
 
         val scaleX: Float
         val scaleY: Float
         if (viewRatio < bufferPortraitRatio) {
-            // View is taller/narrower than buffer (e.g. 16:9 box with 4:3 buffer)
             scaleX = bufferPortraitRatio / viewRatio
             scaleY = 1f
         } else {
-            // View is wider/shorter than buffer (e.g. 1:1 box with 4:3 buffer)
             scaleX = 1f
             scaleY = viewRatio / bufferPortraitRatio
         }
@@ -258,13 +259,12 @@ class Camera2Engine(
         configureTransform(tv.width, tv.height)
         val previewSurface = Surface(st)
 
-        // Use JPEG capture pipeline for Portrait/Styles/Crop processing, RAW_SENSOR for pure RAW
         val useRaw = (activeFormat == CaptureFormat.RAW && currentMode == CameraMode.PHOTO)
         val (imgFmt, captureSize) = resolveFormatAndSize(map, useRaw, activeResolution)
         activeImageFormat = imgFmt
 
         imageReader?.close()
-        imageReader = ImageReader.newInstance(captureSize.width, captureSize.height, imgFmt, 2).apply {
+        imageReader = ImageReader.newInstance(captureSize.width, captureSize.height, imgFmt, 3).apply {
             setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                 if (activeImageFormat == ImageFormat.RAW_SENSOR) {
@@ -351,6 +351,7 @@ class Camera2Engine(
     }
 
     private fun applyCommonParameters(builder: CaptureRequest.Builder, forVideo: Boolean = false) {
+        val chars = currentCharacteristics
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         builder.set(
             CaptureRequest.CONTROL_AF_MODE,
@@ -358,27 +359,62 @@ class Camera2Engine(
             else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
         )
         builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
-        builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
-        builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
-        builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_HIGH_QUALITY)
-        builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
+        builder.set(CaptureRequest.CONTROL_AWB_LOCK, forVideo && settings.lockWhiteBalance && isRecordingVideo)
+
+        // Lens Distortion Correction (important for ultra-wide 0.5x)
+        val distModes = chars?.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES)
+        if (distModes != null) {
+            val mode = if (settings.lensCorrection && distModes.contains(CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY)) {
+                CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
+            } else {
+                CaptureRequest.DISTORTION_CORRECTION_MODE_OFF
+            }
+            builder.set(CaptureRequest.DISTORTION_CORRECTION_MODE, mode)
+        }
+
+        // ProRes Log flat curve in Video mode vs High Quality tone mapping
+        val tonemapModes = chars?.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+        if (forVideo && settings.proResLogMode && tonemapModes?.contains(CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE) == true) {
+            val logCurvePts = floatArrayOf(
+                0.00f, 0.06f,
+                0.05f, 0.22f,
+                0.15f, 0.38f,
+                0.30f, 0.54f,
+                0.55f, 0.72f,
+                0.80f, 0.86f,
+                1.00f, 0.95f
+            )
+            builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
+            builder.set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(logCurvePts, logCurvePts, logCurvePts))
+            builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL)
+        } else {
+            builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
+            builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
+            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+            builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_HIGH_QUALITY)
+        }
 
         if (forVideo) {
-            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+            builder.set(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                if (settings.enhancedStabilization) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            )
             builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON)
-            if (currentMode == CameraMode.SLO_MO) {
-                val fpsRanges = currentCharacteristics?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                val target60 = fpsRanges?.firstOrNull { it.upper >= 60 }
-                if (target60 != null) {
-                    builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, target60)
-                }
-            } else if (activeVideoQuality == VideoQuality.FHD_60) {
-                val fpsRanges = currentCharacteristics?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                val target60 = fpsRanges?.firstOrNull { it.upper >= 60 }
-                if (target60 != null) {
-                    builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, target60)
-                }
+
+            val fpsRanges = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            val desiredFps = when (currentMode) {
+                CameraMode.SLO_MO -> 60
+                CameraMode.TIME_LAPSE -> 30
+                else -> settings.videoQuality.fps
             }
+            val matchedRange = fpsRanges?.firstOrNull { it.lower == desiredFps && it.upper == desiredFps }
+                ?: fpsRanges?.firstOrNull { it.upper == desiredFps }
+            if (matchedRange != null) {
+                builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, matchedRange)
+            }
+
             if (currentFlashMode == FlashMode.ON) {
                 builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
             }
@@ -394,7 +430,7 @@ class Camera2Engine(
         builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentEvSteps)
         builder.set(CaptureRequest.CONTROL_AE_LOCK, aeAfLocked)
 
-        val zoomRange: Range<Float>? = currentCharacteristics?.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+        val zoomRange: Range<Float>? = chars?.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
         val clampedZoom = if (zoomRange != null) {
             currentZoomRatio.coerceIn(zoomRange.lower, zoomRange.upper)
         } else currentZoomRatio.coerceAtLeast(1.0f)
@@ -548,17 +584,14 @@ class Camera2Engine(
         val (vidW, vidH, vidFps) = when (currentMode) {
             CameraMode.SLO_MO -> Triple(1920, 1080, 60)
             CameraMode.TIME_LAPSE -> Triple(1920, 1080, 30)
-            else -> Triple(activeVideoQuality.width, activeVideoQuality.height, activeVideoQuality.fps)
+            else -> Triple(settings.videoQuality.width, settings.videoQuality.height, settings.videoQuality.fps)
         }
 
-        // Verify supported size on this sensor (e.g. front/ultra-wide may cap at 1080p)
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val recorderSizes = map?.getOutputSizes(MediaRecorder::class.java)
         val chosenSize = if (recorderSizes != null && recorderSizes.any { it.width == vidW && it.height == vidH }) {
             Size(vidW, vidH)
-        } else {
-            Size(1920, 1080)
-        }
+        } else Size(1920, 1080)
 
         val outFile = File(context.cacheDir, "icam_rec_${timestamp()}.mp4")
         tempVideoFile = outFile
@@ -580,16 +613,25 @@ class Camera2Engine(
             recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             recorder.setOutputFile(outFile.absolutePath)
-            recorder.setVideoEncodingBitRate(if (chosenSize.width >= 3840) 45_000_000 else 18_000_000)
+            val bitrate = when {
+                chosenSize.width >= 3840 && settings.proResLogMode -> 60_000_000
+                chosenSize.width >= 3840 -> 45_000_000
+                else -> 20_000_000
+            }
+            recorder.setVideoEncodingBitRate(bitrate)
             recorder.setVideoFrameRate(if (currentMode == CameraMode.TIME_LAPSE) 30 else vidFps)
             if (currentMode == CameraMode.TIME_LAPSE) {
-                recorder.setCaptureRate(2.0) // 15x smooth Time-Lapse
+                recorder.setCaptureRate(2.0)
             }
             recorder.setVideoSize(chosenSize.width, chosenSize.height)
-            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            recorder.setVideoEncoder(
+                if (settings.hdrVideo || settings.proResLogMode) MediaRecorder.VideoEncoder.HEVC
+                else MediaRecorder.VideoEncoder.H264
+            )
             if (includeAudio) {
                 recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                recorder.setAudioEncodingBitRate(192_000)
+                recorder.setAudioChannels(if (settings.audioMode == AudioRecordMode.MONO) 1 else 2)
+                recorder.setAudioEncodingBitRate(if (settings.audioMode == AudioRecordMode.SPATIAL) 256_000 else 192_000)
                 recorder.setAudioSamplingRate(48_000)
             }
             val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
@@ -615,6 +657,7 @@ class Camera2Engine(
                     override fun onConfigured(session: CameraCaptureSession) {
                         captureSession = session
                         try {
+                            isRecordingVideo = true
                             previewRequestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                                 addTarget(previewSurface)
                                 addTarget(recorderSurface)
@@ -622,9 +665,9 @@ class Camera2Engine(
                             }
                             session.setRepeatingRequest(previewRequestBuilder!!.build(), null, backgroundHandler)
                             recorder.start()
-                            isRecordingVideo = true
                             onStarted()
                         } catch (e: Exception) {
+                            isRecordingVideo = false
                             cleanupRecorder()
                             onFailed("Error iniciando grabación: ${e.message}")
                         }
@@ -656,11 +699,8 @@ class Camera2Engine(
             captureSession?.abortCaptures()
         } catch (_: Exception) {}
 
-        try {
-            mediaRecorder?.stop()
-        } catch (_: Exception) {}
+        try { mediaRecorder?.stop() } catch (_: Exception) {}
         cleanupRecorder()
-
         createPreviewSession()
 
         if (rawFile != null && rawFile.exists() && rawFile.length() > 1024) {
@@ -677,7 +717,7 @@ class Camera2Engine(
                 val label = when (recordedMode) {
                     CameraMode.SLO_MO -> "Cám. Lenta guardada"
                     CameraMode.TIME_LAPSE -> "Time-Lapse guardado"
-                    else -> "Video guardado"
+                    else -> if (settings.proResLogMode) "Video Log guardado" else "Video guardado"
                 }
                 val savedUri = copyVideoToGallery(finalFile, recordedMode)
                 rawFile.delete()
@@ -694,7 +734,7 @@ class Camera2Engine(
             val prefix = when (mode) {
                 CameraMode.SLO_MO -> "ICAM_SLOMO"
                 CameraMode.TIME_LAPSE -> "ICAM_TIMELAPSE"
-                else -> "ICAM_VID"
+                else -> if (settings.proResLogMode) "ICAM_LOG" else "ICAM_VID"
             }
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, "${prefix}_${timestamp()}.mp4")
@@ -708,9 +748,7 @@ class Camera2Engine(
                 }
             }
             uri
-        } catch (_: Exception) {
-            null
-        }
+        } catch (_: Exception) { null }
     }
 
     private fun cleanupRecorder() {
@@ -732,8 +770,9 @@ class Camera2Engine(
         val style = activeStyle
         val tone = activeStyleTone
         val color = activeStyleColor
+        val palette = activeStylePalette
         val front = isFrontActive
-        val mirror = mirrorFront
+        val mirror = settings.mirrorFrontCamera
         val portrait = (currentMode == CameraMode.PORTRAIT)
         val fStop = activePortraitFStop
         val lighting = activePortraitLighting
@@ -747,6 +786,7 @@ class Camera2Engine(
                 style = style,
                 styleTone = tone,
                 styleColor = color,
+                stylePalette = palette,
                 isFrontCamera = front,
                 mirrorFront = mirror,
                 isPortrait = portrait,

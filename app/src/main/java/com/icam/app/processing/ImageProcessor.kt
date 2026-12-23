@@ -40,55 +40,80 @@ object ImageProcessor {
         Segmentation.getClient(opts)
     }
 
-    /**
-     * Builds the unified iPhone 17 Photographic Style ColorMatrix
-     * (Apple base color science + Preset + 2D Pad Tone & Color).
-     */
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
     fun buildStyleColorMatrix(
         style: PhotographicStyle,
         tone: Float,
-        color: Float
+        color: Float,
+        palette: Float,
+        isLogPreview: Boolean = false
     ): ColorMatrix {
+        if (isLogPreview) {
+            // Flat, low-contrast ProRes Log style preview for grading
+            val logMat = ColorMatrix().apply { setSaturation(0.55f) }
+            val c = 0.76f
+            val t = (-0.5f * c + 0.5f) * 255f + 12f
+            logMat.postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        c, 0f, 0f, 0f, t,
+                        0f, c, 0f, 0f, t,
+                        0f, 0f, c, 0f, t,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+            return logMat
+        }
+
         val result = ColorMatrix()
+        val p = palette.coerceIn(0f, 1f)
 
-        // 1. Subtle Apple baseline: clean shadow lift + warm skin preservation
-        var rScale = 1.02f
-        var gScale = 1.00f
-        var bScale = 0.97f
-        var contrast = 1.03f
-        var brightness = 3f
-        var sat = 1.04f
+        // Base Apple iPhone 17 color science: clean shadows, natural highlights, subtle warmth
+        val baseR = 1.02f; val baseG = 1.00f; val baseB = 0.98f
+        val baseContrast = 1.03f; val baseBright = 3f; val baseSat = 1.04f
 
-        // 2. Preset adjustments
+        var targetR = baseR; var targetG = baseG; var targetB = baseB
+        var targetContrast = baseContrast; var targetBright = baseBright; var targetSat = baseSat
+
         when (style) {
             PhotographicStyle.STANDARD -> {}
+            PhotographicStyle.NEUTRAL -> {
+                targetR = 0.99f; targetG = 1.00f; targetB = 1.02f; targetContrast = 1.00f; targetSat = 0.96f; targetBright = 2f
+            }
             PhotographicStyle.AMBER -> {
-                rScale = 1.11f; gScale = 1.02f; bScale = 0.87f; sat = 1.08f; brightness = 5f
+                targetR = 1.11f; targetG = 1.02f; targetB = 0.87f; targetSat = 1.08f; targetBright = 5f
             }
             PhotographicStyle.GOLD -> {
-                rScale = 1.09f; gScale = 1.04f; bScale = 0.89f; sat = 1.12f; contrast = 1.05f
+                targetR = 1.09f; targetG = 1.04f; targetB = 0.88f; targetSat = 1.12f; targetContrast = 1.05f
             }
             PhotographicStyle.ROSE_GOLD -> {
-                rScale = 1.10f; gScale = 0.96f; bScale = 1.02f; sat = 1.06f; brightness = 6f
+                targetR = 1.10f; targetG = 0.96f; targetB = 1.02f; targetSat = 1.06f; targetBright = 6f
             }
             PhotographicStyle.BRIGHT -> {
-                rScale = 1.03f; gScale = 1.02f; bScale = 1.00f; contrast = 0.98f; brightness = 16f; sat = 1.10f
+                targetR = 1.03f; targetG = 1.02f; targetB = 1.00f; targetContrast = 0.98f; targetBright = 16f; targetSat = 1.10f
             }
             PhotographicStyle.DRAMATIC -> {
-                rScale = 1.02f; gScale = 1.00f; bScale = 0.98f; contrast = 1.24f; brightness = -12f; sat = 0.86f
+                targetR = 1.02f; targetG = 1.00f; targetB = 0.98f; targetContrast = 1.24f; targetBright = -12f; targetSat = 0.86f
             }
             PhotographicStyle.STARK_BW -> {
-                sat = 0.0f; contrast = 1.28f; brightness = -8f
-            }
-            PhotographicStyle.CINEMATIC -> {
-                rScale = 1.05f; gScale = 1.01f; bScale = 0.93f; contrast = 1.12f; brightness = -4f; sat = 0.92f
+                targetSat = 0.0f; targetContrast = 1.28f; targetBright = -8f
             }
         }
 
-        // 3. Apply 2D Pad Tone (-1..+1) and Color (-1..+1)
-        val finalContrast = (contrast - tone * 0.14f).coerceIn(0.75f, 1.5f)
+        val rScale = lerp(baseR, targetR, p)
+        val gScale = lerp(baseG, targetG, p)
+        val bScale = lerp(baseB, targetB, p)
+        val contrast = lerp(baseContrast, targetContrast, p)
+        val brightness = lerp(baseBright, targetBright, p)
+        val sat = lerp(baseSat, targetSat, p)
+
+        // Apply 2D Pad Tone (-1..+1) and Color (-1..+1)
+        val finalContrast = (contrast - tone * 0.16f).coerceIn(0.75f, 1.5f)
         val finalBrightness = brightness + tone * 26f
-        val finalSat = if (style == PhotographicStyle.STARK_BW) 0f else (sat + color * 0.55f).coerceIn(0f, 1.85f)
+        val finalSat = if (style == PhotographicStyle.STARK_BW && p > 0.5f) 0f
+        else (sat + color * 0.55f).coerceIn(0f, 1.85f)
 
         val satMatrix = ColorMatrix().apply { setSaturation(finalSat) }
         result.postConcat(satMatrix)
@@ -106,25 +131,19 @@ object ImageProcessor {
         return result
     }
 
-    /**
-     * Hardware-accelerated live preview grading on TextureView (API 31+).
-     */
     fun applyLiveStyleToView(
         view: View?,
         style: PhotographicStyle,
         tone: Float,
-        color: Float
+        color: Float,
+        palette: Float,
+        isLogPreview: Boolean
     ) {
         if (view == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val cm = buildStyleColorMatrix(style, tone, color)
-        val filter = ColorMatrixColorFilter(cm)
-        view.setRenderEffect(RenderEffect.createColorFilterEffect(filter))
+        val cm = buildStyleColorMatrix(style, tone, color, palette, isLogPreview)
+        view.setRenderEffect(RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(cm)))
     }
 
-    /**
-     * Full photo pipeline: EXIF upright -> optional selfie mirror -> exact aspect crop ->
-     * optional Portrait ML Kit bokeh & lighting -> Photographic Style -> Save HEIF/JPEG.
-     */
     fun processAndSavePhoto(
         context: Context,
         rawBytes: ByteArray,
@@ -133,6 +152,7 @@ object ImageProcessor {
         style: PhotographicStyle,
         styleTone: Float,
         styleColor: Float,
+        stylePalette: Float,
         isFrontCamera: Boolean,
         mirrorFront: Boolean,
         isPortrait: Boolean,
@@ -154,7 +174,7 @@ object ImageProcessor {
             cropped
         }
 
-        val styled = applyStyleToBitmap(afterPortrait, style, styleTone, styleColor)
+        val styled = applyStyleToBitmap(afterPortrait, style, styleTone, styleColor, stylePalette)
         if (styled !== afterPortrait) afterPortrait.recycle()
 
         val saved = saveBitmapToGallery(
@@ -168,15 +188,9 @@ object ImageProcessor {
     }
 
     private fun applyExifOrientation(bmp: Bitmap, bytes: ByteArray, mirrorX: Boolean): Bitmap {
-        val exif = try {
-            ExifInterface(ByteArrayInputStream(bytes))
-        } catch (_: Exception) {
-            null
-        }
-        val orientation = exif?.getAttributeInt(
-            ExifInterface.TAG_ORIENTATION,
-            ExifInterface.ORIENTATION_NORMAL
-        ) ?: ExifInterface.ORIENTATION_NORMAL
+        val exif = try { ExifInterface(ByteArrayInputStream(bytes)) } catch (_: Exception) { null }
+        val orientation = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            ?: ExifInterface.ORIENTATION_NORMAL
 
         val matrix = Matrix()
         when (orientation) {
@@ -186,15 +200,13 @@ object ImageProcessor {
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
         }
-        if (mirrorX) {
-            matrix.postScale(-1f, 1f)
-        }
+        if (mirrorX) matrix.postScale(-1f, 1f)
         if (matrix.isIdentity) return bmp
         return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
     }
 
     private fun cropToAspectRatio(src: Bitmap, mode: AspectRatioMode): Bitmap {
-        val targetRatio = mode.ratio // width / height in portrait
+        val targetRatio = mode.ratio
         val srcW = src.width
         val srcH = src.height
         val srcRatio = srcW.toFloat() / srcH.toFloat()
@@ -206,7 +218,6 @@ object ImageProcessor {
         } else if (srcRatio < targetRatio - 0.01f) {
             outH = (srcW / targetRatio).roundToInt()
         }
-        // Keep even dimensions for HEIF encoder compatibility
         outW = (outW / 2) * 2
         outH = (outH / 2) * 2
         if (outW == srcW && outH == srcH) return src
@@ -219,25 +230,19 @@ object ImageProcessor {
         src: Bitmap,
         style: PhotographicStyle,
         tone: Float,
-        color: Float
+        color: Float,
+        palette: Float
     ): Bitmap {
         val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(buildStyleColorMatrix(style, tone, color))
+            colorFilter = ColorMatrixColorFilter(buildStyleColorMatrix(style, tone, color, palette))
         }
         canvas.drawBitmap(src, 0f, 0f, paint)
         return out
     }
 
-    /**
-     * Real ML Kit Portrait segmentation + optical-style multi-pass bokeh + Apple lighting modes.
-     */
-    private fun applyPortraitBokeh(
-        src: Bitmap,
-        fStop: Float,
-        lighting: PortraitLighting
-    ): Bitmap {
+    private fun applyPortraitBokeh(src: Bitmap, fStop: Float, lighting: PortraitLighting): Bitmap {
         return try {
             val scale = min(1f, 640f / max(src.width, src.height))
             val segW = max(64, (src.width * scale).roundToInt())
@@ -254,7 +259,6 @@ object ImageProcessor {
             buf.rewind()
             for (i in maskPixels.indices) {
                 val conf = buf.float
-                // Smooth feathered alpha around edges
                 val alpha = (((conf - 0.35f) / 0.45f).coerceIn(0f, 1f) * 255f).roundToInt()
                 maskPixels[i] = Color.argb(alpha, 255, 255, 255)
             }
@@ -262,40 +266,28 @@ object ImageProcessor {
             val smoothMask = fastBoxBlur(rawMaskBmp, 3)
             rawMaskBmp.recycle()
 
-            // Background blur scaled by f/1.4 (strong) .. f/16 (light)
             val blurFactor = ((16f - fStop) / 14.6f).coerceIn(0.05f, 1f)
             val bgScale = 0.22f
-            val bgSmallW = max(64, (src.width * bgScale).roundToInt())
-            val bgSmallH = max(64, (src.height * bgScale).roundToInt())
-            val bgSmall = Bitmap.createScaledBitmap(src, bgSmallW, bgSmallH, true)
-            val blurRadius = max(2, (blurFactor * 16f).roundToInt())
-            val blurredSmall = fastBoxBlur(bgSmall, blurRadius)
+            val bgSmall = Bitmap.createScaledBitmap(src, max(64, (src.width * bgScale).roundToInt()), max(64, (src.height * bgScale).roundToInt()), true)
+            val blurredSmall = fastBoxBlur(bgSmall, max(2, (blurFactor * 16f).roundToInt()))
             bgSmall.recycle()
 
             val result = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(result)
             val fullRect = Rect(0, 0, src.width, src.height)
 
-            // Draw background according to Portrait Lighting
             when (lighting) {
-                PortraitLighting.STAGE -> {
-                    canvas.drawColor(Color.BLACK)
-                }
+                PortraitLighting.STAGE -> canvas.drawColor(Color.BLACK)
                 PortraitLighting.CONTOUR -> {
                     val bgPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply {
-                            setScale(0.68f, 0.68f, 0.72f, 1f)
-                        })
+                        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setScale(0.68f, 0.68f, 0.72f, 1f) })
                     }
                     canvas.drawBitmap(blurredSmall, null, fullRect, bgPaint)
                 }
-                else -> {
-                    canvas.drawBitmap(blurredSmall, null, fullRect, Paint(Paint.FILTER_BITMAP_FLAG))
-                }
+                else -> canvas.drawBitmap(blurredSmall, null, fullRect, Paint(Paint.FILTER_BITMAP_FLAG))
             }
             blurredSmall.recycle()
 
-            // Composite crisp foreground using feathered mask
             val layerId = canvas.saveLayer(0f, 0f, src.width.toFloat(), src.height.toFloat(), null)
             val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             if (lighting == PortraitLighting.STUDIO) {
@@ -311,23 +303,18 @@ object ImageProcessor {
                 )
             }
             canvas.drawBitmap(src, 0f, 0f, fgPaint)
-
             val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
             }
             canvas.drawBitmap(smoothMask, null, fullRect, maskPaint)
             canvas.restoreToCount(layerId)
             smoothMask.recycle()
-
             result
         } catch (_: Exception) {
             src
         }
     }
 
-    /**
-     * Fast 3-pass separable box blur approximating smooth optical Gaussian bokeh.
-     */
     private fun fastBoxBlur(src: Bitmap, radius: Int): Bitmap {
         val w = src.width
         val h = src.height
@@ -338,16 +325,13 @@ object ImageProcessor {
         val div = r * 2 + 1
 
         repeat(3) {
-            // Horizontal pass
             for (y in 0 until h) {
                 var aSum = 0; var rSum = 0; var gSum = 0; var bSum = 0
                 val row = y * w
                 for (i in -r..r) {
                     val p = pix[row + i.coerceIn(0, w - 1)]
-                    aSum += (p ushr 24) and 0xFF
-                    rSum += (p ushr 16) and 0xFF
-                    gSum += (p ushr 8) and 0xFF
-                    bSum += p and 0xFF
+                    aSum += (p ushr 24) and 0xFF; rSum += (p ushr 16) and 0xFF
+                    gSum += (p ushr 8) and 0xFF; bSum += p and 0xFF
                 }
                 for (x in 0 until w) {
                     tmp[row + x] = ((aSum / div) shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
@@ -359,15 +343,12 @@ object ImageProcessor {
                     bSum += (addP and 0xFF) - (remP and 0xFF)
                 }
             }
-            // Vertical pass
             for (x in 0 until w) {
                 var aSum = 0; var rSum = 0; var gSum = 0; var bSum = 0
                 for (i in -r..r) {
                     val p = tmp[i.coerceIn(0, h - 1) * w + x]
-                    aSum += (p ushr 24) and 0xFF
-                    rSum += (p ushr 16) and 0xFF
-                    gSum += (p ushr 8) and 0xFF
-                    bSum += p and 0xFF
+                    aSum += (p ushr 24) and 0xFF; rSum += (p ushr 16) and 0xFF
+                    gSum += (p ushr 8) and 0xFF; bSum += p and 0xFF
                 }
                 for (y in 0 until h) {
                     pix[y * w + x] = ((aSum / div) shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
@@ -383,15 +364,13 @@ object ImageProcessor {
         return Bitmap.createBitmap(pix, w, h, Bitmap.Config.ARGB_8888)
     }
 
-    /**
-     * Stitches vertical slices captured during a Panorama sweep with smooth feathered blending.
-     */
     fun stitchAndSavePanorama(
         context: Context,
         slices: List<Bitmap>,
         style: PhotographicStyle,
         styleTone: Float,
-        styleColor: Float
+        styleColor: Float,
+        stylePalette: Float
     ): Pair<Uri, String>? {
         if (slices.size < 2) return null
         val h = slices.first().height
@@ -403,8 +382,6 @@ object ImageProcessor {
         val pano = Bitmap.createBitmap(totalW, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(pano)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-        // First full frame
         canvas.drawBitmap(slices[0], 0f, 0f, paint)
 
         val centerStart = (sliceW - step - feather) / 2
@@ -419,15 +396,11 @@ object ImageProcessor {
                 stripWidth.coerceAtMost(s.width),
                 min(h, s.height)
             )
-            // Feather left edge smoothly
             val feathered = Bitmap.createBitmap(srcStrip.width, srcStrip.height, Bitmap.Config.ARGB_8888)
             val fc = Canvas(feathered)
             fc.drawBitmap(srcStrip, 0f, 0f, null)
             val gradPaint = Paint().apply {
-                shader = LinearGradient(
-                    0f, 0f, feather.toFloat(), 0f,
-                    Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP
-                )
+                shader = LinearGradient(0f, 0f, feather.toFloat(), 0f, Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP)
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
             }
             fc.drawRect(0f, 0f, feather.toFloat(), srcStrip.height.toFloat(), gradPaint)
@@ -438,16 +411,13 @@ object ImageProcessor {
             feathered.recycle()
         }
 
-        val styled = applyStyleToBitmap(pano, style, styleTone, styleColor)
+        val styled = applyStyleToBitmap(pano, style, styleTone, styleColor, stylePalette)
         pano.recycle()
         val saved = saveBitmapToGallery(context, styled, preferHeif = false, prefix = "ICAM_PANO")
         styled.recycle()
         return saved
     }
 
-    /**
-     * Retimes a 60fps MP4 clip to 0.5x smooth slow motion without audio pitch distortion.
-     */
     fun retimeVideoToSlowMotion(inputFile: File, outputFile: File): Boolean {
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
@@ -537,9 +507,7 @@ object ImageProcessor {
                     return uri to "HEIF guardado"
                 }
                 if (heifBmp !== bitmap) heifBmp.recycle()
-            } catch (_: Exception) {
-                // Fallback transparently to high-quality JPEG
-            }
+            } catch (_: Exception) {}
         }
 
         val values = ContentValues().apply {

@@ -1,9 +1,7 @@
 package com.icam.app.ui
 
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
-import android.net.Uri
 import android.util.Size
 import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
@@ -51,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.icam.app.camera.*
+import com.icam.app.data.SettingsRepository
 import com.icam.app.processing.ImageProcessor
 import com.icam.app.utils.LevelAndGyroSensor
 import com.icam.app.utils.SoundAndHaptics
@@ -58,7 +57,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -68,14 +66,43 @@ private val GlassBg = Color(0x661C1C1E)
 private val GlassBorder = Color(0x44FFFFFF)
 
 @Composable
-fun ICamScreen(volumeTrigger: Int) {
+fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val soundAndHaptics = remember { SoundAndHaptics(context) }
+    val settingsRepo = remember { SettingsRepository(context) }
 
-    var uiState by remember { mutableStateOf(CameraUiState()) }
-    var lastMediaUri by remember { mutableStateOf<Uri?>(null) }
-    var lastMediaIsVideo by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(settingsRepo.load()) }
+    var showSettingsScreen by remember { mutableStateOf(false) }
+    var showGalleryScreen by remember { mutableStateOf(false) }
+
+    var uiState by remember {
+        val s = settings
+        val initMode = if (s.preserveCameraMode) s.lastMode else CameraMode.PHOTO
+        val initFmt = if (s.preserveProRaw) s.lastFormat else s.defaultFormat
+        val initRes = if (s.preserveProRaw) s.lastResolution else s.defaultResolution
+        val initStyle = if (s.preserveStyle) s.lastStyle else PhotographicStyle.STANDARD
+        val initTone = if (s.preserveStyle) s.lastTone else 0f
+        val initColor = if (s.preserveStyle) s.lastColor else 0f
+        val initPal = if (s.preserveStyle) s.lastPalette else 0.75f
+        val initEv = if (s.preserveExposure) s.lastEvBias else 0f
+        mutableStateOf(
+            CameraUiState(
+                mode = initMode,
+                format = initFmt,
+                resolution = initRes,
+                videoQuality = s.videoQuality,
+                activeFusionFocal = s.defaultFusionFocal,
+                zoomDisplay = s.defaultFusionFocal.zoom,
+                style = initStyle,
+                styleTone = initTone,
+                styleColor = initColor,
+                stylePalette = initPal,
+                evBias = initEv
+            )
+        )
+    }
+
     var lastThumb by remember { mutableStateOf<Bitmap?>(null) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
 
@@ -83,19 +110,16 @@ fun ICamScreen(volumeTrigger: Int) {
     var showShutterFlash by remember { mutableStateOf(false) }
     var shutterPressed by remember { mutableStateOf(false) }
 
-    // Trays
     var showFormatTray by remember { mutableStateOf(false) }
     var showQuickMenu by remember { mutableStateOf(false) }
     var showStylesTray by remember { mutableStateOf(false) }
     var showZoomWheel by remember { mutableStateOf(false) }
 
-    // Focus reticle + sun slider + countdown
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
     var countdownSeconds by remember { mutableIntStateOf(0) }
     var tiltDegrees by remember { mutableFloatStateOf(0f) }
 
-    // Panorama live state
     val panoSlices = remember { mutableStateListOf<Bitmap>() }
     var panoYawAccum by remember { mutableFloatStateOf(0f) }
     var panoNextCaptureYaw by remember { mutableFloatStateOf(0f) }
@@ -103,15 +127,13 @@ fun ICamScreen(volumeTrigger: Int) {
     val engine = remember {
         Camera2Engine(
             context = context,
-            onMediaSaved = { uri, msg, isVideo ->
+            onMediaSaved = { uri, msg, _ ->
                 scope.launch {
-                    lastMediaUri = uri
-                    lastMediaIsVideo = isVideo
-                    lastThumb = try {
-                        context.contentResolver.loadThumbnail(uri, Size(180, 180), null)
-                    } catch (_: Exception) { null }
+                    lastThumb = withContext(Dispatchers.IO) {
+                        try { context.contentResolver.loadThumbnail(uri, Size(180, 180), null) } catch (_: Exception) { null }
+                    }
                     uiState = uiState.copy(isProcessing = false, statusToast = msg)
-                    delay(1500)
+                    delay(1400)
                     uiState = uiState.copy(statusToast = null)
                 }
             },
@@ -123,6 +145,25 @@ fun ICamScreen(volumeTrigger: Int) {
                 }
             }
         )
+    }
+
+    // Persist preserved settings automatically
+    LaunchedEffect(
+        uiState.mode, uiState.format, uiState.resolution,
+        uiState.style, uiState.styleTone, uiState.styleColor, uiState.stylePalette, uiState.evBias
+    ) {
+        val updated = settings.copy(
+            lastMode = uiState.mode,
+            lastFormat = uiState.format,
+            lastResolution = uiState.resolution,
+            lastStyle = uiState.style,
+            lastTone = uiState.styleTone,
+            lastColor = uiState.styleColor,
+            lastPalette = uiState.stylePalette,
+            lastEvBias = uiState.evBias
+        )
+        settings = updated
+        settingsRepo.save(updated)
     }
 
     fun finishPanorama() {
@@ -139,21 +180,20 @@ fun ICamScreen(volumeTrigger: Int) {
                 slices = captured,
                 style = uiState.style,
                 styleTone = uiState.styleTone,
-                styleColor = uiState.styleColor
+                styleColor = uiState.styleColor,
+                stylePalette = uiState.stylePalette
             )
             captured.forEach { it.recycle() }
             withContext(Dispatchers.Main) {
                 if (saved != null) {
-                    lastMediaUri = saved.first
-                    lastMediaIsVideo = false
-                    lastThumb = try {
-                        context.contentResolver.loadThumbnail(saved.first, Size(180, 180), null)
-                    } catch (_: Exception) { null }
+                    lastThumb = withContext(Dispatchers.IO) {
+                        try { context.contentResolver.loadThumbnail(saved.first, Size(180, 180), null) } catch (_: Exception) { null }
+                    }
                     uiState = uiState.copy(isProcessing = false, statusToast = saved.second)
                     delay(1500)
                     uiState = uiState.copy(statusToast = null)
                 } else {
-                    uiState = uiState.copy(isProcessing = false, statusToast = "Mueve un poco más para panorámica")
+                    uiState = uiState.copy(isProcessing = false, statusToast = "Gira un poco más para panorámica")
                     delay(1600)
                     uiState = uiState.copy(statusToast = null)
                 }
@@ -165,14 +205,10 @@ fun ICamScreen(volumeTrigger: Int) {
         val tv = textureViewRef ?: return
         val bmp = tv.getBitmap(720, 960) ?: return
         panoSlices.add(bmp)
-        val prog = (panoSlices.size / 22f).coerceIn(0f, 1f)
-        uiState = uiState.copy(panoProgress = prog)
-        if (panoSlices.size >= 22) {
-            finishPanorama()
-        }
+        uiState = uiState.copy(panoProgress = (panoSlices.size / 22f).coerceIn(0f, 1f))
+        if (panoSlices.size >= 22) finishPanorama()
     }
 
-    // Sensors (Leveler + Panorama Gyro)
     DisposableEffect(Unit) {
         val sensor = LevelAndGyroSensor(
             context = context,
@@ -194,26 +230,33 @@ fun ICamScreen(volumeTrigger: Int) {
         }
     }
 
-    // Sync processing parameters & live GPU style effect
+    val isVideoFamily = uiState.mode == CameraMode.VIDEO || uiState.mode == CameraMode.SLO_MO || uiState.mode == CameraMode.TIME_LAPSE
+
+    // Sync runtime parameters & live GPU style / Log preview
     LaunchedEffect(
-        uiState.aspectRatio, uiState.style, uiState.styleTone, uiState.styleColor,
-        uiState.portraitFStop, uiState.portraitLighting, uiState.mirrorFrontCamera, uiState.videoQuality,
-        textureViewRef
+        settings, uiState.aspectRatio, uiState.style, uiState.styleTone, uiState.styleColor, uiState.stylePalette,
+        uiState.portraitFStop, uiState.portraitLighting, isVideoFamily, textureViewRef
     ) {
-        engine.updateProcessingParams(
+        engine.updateRuntimeParams(
+            newSettings = settings,
             aspect = uiState.aspectRatio,
             style = uiState.style,
             tone = uiState.styleTone,
             color = uiState.styleColor,
+            palette = uiState.stylePalette,
             fStop = uiState.portraitFStop,
-            lighting = uiState.portraitLighting,
-            mirrorSelfie = uiState.mirrorFrontCamera,
-            videoQuality = uiState.videoQuality
+            lighting = uiState.portraitLighting
         )
-        ImageProcessor.applyLiveStyleToView(textureViewRef, uiState.style, uiState.styleTone, uiState.styleColor)
+        ImageProcessor.applyLiveStyleToView(
+            view = textureViewRef,
+            style = uiState.style,
+            tone = uiState.styleTone,
+            color = uiState.styleColor,
+            palette = uiState.stylePalette,
+            isLogPreview = isVideoFamily && settings.proResLogMode
+        )
     }
 
-    // Video recording live timer
     LaunchedEffect(uiState.isRecording) {
         if (uiState.isRecording) {
             var secs = 0
@@ -227,7 +270,6 @@ fun ICamScreen(volumeTrigger: Int) {
         }
     }
 
-    // Auto-hide focus box after 4 seconds if not locked
     LaunchedEffect(focusPoint, uiState.isAeAfLocked) {
         if (focusPoint != null && !uiState.isAeAfLocked) {
             delay(4000)
@@ -242,8 +284,10 @@ fun ICamScreen(volumeTrigger: Int) {
     fun reopenWithBlur(
         mode: CameraMode = uiState.mode,
         lens: LensChoice = uiState.activeLens,
+        zoom: Float = if (lens == LensChoice.MAIN) uiState.activeFusionFocal.zoom else lens.displayZoom,
         format: CaptureFormat = uiState.format,
-        res: PhotoResolution = uiState.resolution
+        res: PhotoResolution = uiState.resolution,
+        macro: Boolean = (lens == LensChoice.ULTRA_WIDE && uiState.isMacroActive)
     ) {
         if (uiState.isRecording) engine.stopRecording()
         if (uiState.isCapturingPano) finishPanorama()
@@ -254,16 +298,17 @@ fun ICamScreen(volumeTrigger: Int) {
                 activeLens = lens,
                 format = format,
                 resolution = res,
-                zoomDisplay = lens.displayZoom,
+                zoomDisplay = zoom,
+                isMacroActive = macro,
                 isAeAfLocked = false,
                 isRecording = false
             )
             textureViewRef?.let { tv ->
                 if (tv.isAvailable) {
-                    engine.openCamera(tv, mode, lens, format, res, uiState.flashMode)
+                    engine.openCamera(tv, mode, lens, zoom, format, res, uiState.flashMode)
                 }
             }
-            delay(250)
+            delay(240)
             isTransitioning = false
         }
     }
@@ -280,9 +325,7 @@ fun ICamScreen(volumeTrigger: Int) {
                     soundAndHaptics.shutterHaptic()
                     soundAndHaptics.playVideoChime(isStart = true)
                     engine.startRecording(
-                        onStarted = {
-                            scope.launch { uiState = uiState.copy(isRecording = true) }
-                        },
+                        onStarted = { scope.launch { uiState = uiState.copy(isRecording = true) } },
                         onFailed = { err ->
                             scope.launch {
                                 uiState = uiState.copy(isRecording = false, statusToast = err)
@@ -326,7 +369,7 @@ fun ICamScreen(volumeTrigger: Int) {
                         uiState = uiState.copy(isProcessing = true, statusToast = "Procesando retrato...")
                     }
                     engine.capturePhoto()
-                    delay(110)
+                    delay(100)
                     showShutterFlash = false
                     shutterPressed = false
                 }
@@ -334,102 +377,104 @@ fun ICamScreen(volumeTrigger: Int) {
         }
     }
 
-    // Hardware Volume button trigger
+    // Volume Shutter & Burst
     LaunchedEffect(volumeTrigger) {
-        if (volumeTrigger > 0) triggerMainAction()
+        if (volumeTrigger > 0 && !showSettingsScreen && !showGalleryScreen) triggerMainAction()
+    }
+    LaunchedEffect(burstTrigger) {
+        if (burstTrigger > 0 && settings.volumeUpBurst && uiState.mode == CameraMode.PHOTO && !showSettingsScreen && !showGalleryScreen) {
+            soundAndHaptics.tickHaptic()
+            engine.capturePhoto()
+        }
     }
 
-    val isVideoFamily = uiState.mode == CameraMode.VIDEO || uiState.mode == CameraMode.SLO_MO || uiState.mode == CameraMode.TIME_LAPSE
+    // Cycle Fusion Camera focal length (24mm -> 28mm -> 35mm)
+    fun cycleFusionFocal() {
+        val available = buildList {
+            add(FusionFocal.MM_24)
+            if (settings.fusion28mmEnabled) add(FusionFocal.MM_28)
+            if (settings.fusion35mmEnabled) add(FusionFocal.MM_35)
+        }
+        val nextIdx = (available.indexOf(uiState.activeFusionFocal) + 1) % available.size
+        val next = available[nextIdx]
+        uiState = uiState.copy(
+            activeLens = LensChoice.MAIN,
+            activeFusionFocal = next,
+            zoomDisplay = next.zoom,
+            statusToast = "Fusión ${next.mmLabel}"
+        )
+        engine.setZoomRatio(next.zoom)
+        scope.launch {
+            delay(1000)
+            if (uiState.statusToast?.startsWith("Fusión") == true) {
+                uiState = uiState.copy(statusToast = null)
+            }
+        }
+    }
+
     val effectiveAspect = if (isVideoFamily) AspectRatioMode.RATIO_16_9.ratio else uiState.aspectRatio.ratio
+    val blurRadius by animateDpAsState(if (isTransitioning) 18.dp else 0.dp, tween(220), label = "blur")
+    val shutterScale by animateFloatAsState(if (shutterPressed) 0.86f else 1f, tween(90), label = "shutter")
 
-    val blurRadius by animateDpAsState(
-        targetValue = if (isTransitioning) 18.dp else 0.dp,
-        animationSpec = tween(220),
-        label = "transitionBlur"
-    )
-    val shutterScale by animateFloatAsState(
-        targetValue = if (shutterPressed) 0.86f else 1f,
-        animationSpec = tween(90),
-        label = "shutterScale"
-    )
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .systemBarsPadding()
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
 
             // TOP LIQUID GLASS BAR
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Top-left Format / Video Quality Pill
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(GlassBg)
-                        .border(0.8.dp, GlassBorder, CircleShape)
-                        .clickable(enabled = !uiState.isRecording) {
-                            soundAndHaptics.tickHaptic()
-                            showFormatTray = !showFormatTray
-                            showQuickMenu = false
-                            showStylesTray = false
+                // Top-Left: Format/ProRAW & Resolution or Video Quality Pill
+                if (isVideoFamily || settings.proRawControlEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(GlassBg)
+                            .border(0.8.dp, GlassBorder, CircleShape)
+                            .clickable(enabled = !uiState.isRecording) {
+                                soundAndHaptics.tickHaptic()
+                                showFormatTray = !showFormatTray
+                                showQuickMenu = false
+                                showStylesTray = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (isVideoFamily) {
+                            Text(
+                                text = when (uiState.mode) {
+                                    CameraMode.SLO_MO -> "HD · 60→30"
+                                    CameraMode.TIME_LAPSE -> "HD · 15x"
+                                    else -> settings.videoQuality.label + if (settings.proResLogMode) " LOG" else ""
+                                },
+                                color = if (settings.proResLogMode && uiState.mode == CameraMode.VIDEO) AppleYellow else Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        } else {
+                            Text(
+                                text = uiState.format.label,
+                                color = if (uiState.format == CaptureFormat.RAW) AppleYellow else Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text("·", color = Color(0x88FFFFFF), fontSize = 11.sp)
+                            Text(uiState.resolution.label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         }
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (isVideoFamily) {
-                        Text(
-                            text = when (uiState.mode) {
-                                CameraMode.SLO_MO -> "HD · 60→30"
-                                CameraMode.TIME_LAPSE -> "HD · 15x"
-                                else -> uiState.videoQuality.label
-                            },
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    } else {
-                        Text(
-                            text = uiState.format.label,
-                            color = if (uiState.format == CaptureFormat.RAW) AppleYellow else Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(text = "·", color = Color(0x88FFFFFF), fontSize = 12.sp)
-                        Text(
-                            text = uiState.resolution.label,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
                     }
+                } else {
+                    Spacer(Modifier.width(40.dp))
                 }
 
-                // Center pill: Recording Timer / AE-AF Lock / Status Toast
+                // Center: Recording Timer / AE-AF Lock / Toast
                 when {
                     uiState.isRecording -> {
                         val m = uiState.recordingSeconds / 60
                         val s = uiState.recordingSeconds % 60
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(AppleRed)
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "%02d:%02d".format(m, s),
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                        Box(modifier = Modifier.clip(CircleShape).background(AppleRed).padding(horizontal = 12.dp, vertical = 4.dp)) {
+                            Text("%02d:%02d".format(m, s), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     uiState.isAeAfLocked -> {
@@ -460,42 +505,67 @@ fun ICamScreen(volumeTrigger: Int) {
                     }
                 }
 
-                // Top-right: Styles Icon + 6-Dot Quick Menu
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Photographic Styles Quick Toggle (iPhone 17 icon)
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(if (showStylesTray || uiState.style != PhotographicStyle.STANDARD) Color(0x33FFD60A) else GlassBg)
-                            .border(
-                                0.8.dp,
-                                if (showStylesTray || uiState.style != PhotographicStyle.STANDARD) AppleYellow else GlassBorder,
-                                CircleShape
+                // Top-Right: Indicators (Flash, Styles) + 6-Dot Menu + Settings Gear
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (settings.showFlashIndicator) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (uiState.flashMode != FlashMode.OFF) Color(0x33FFD60A) else GlassBg)
+                                .border(0.7.dp, if (uiState.flashMode != FlashMode.OFF) AppleYellow else GlassBorder, CircleShape)
+                                .clickable {
+                                    val next = FlashMode.entries[(uiState.flashMode.ordinal + 1) % FlashMode.entries.size]
+                                    uiState = uiState.copy(flashMode = next)
+                                    engine.setFlashMode(next)
+                                    soundAndHaptics.tickHaptic()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = when (uiState.flashMode) {
+                                    FlashMode.OFF -> Icons.Rounded.FlashOff
+                                    FlashMode.AUTO -> Icons.Rounded.FlashAuto
+                                    FlashMode.ON -> Icons.Rounded.FlashOn
+                                },
+                                contentDescription = "Flash",
+                                tint = if (uiState.flashMode != FlashMode.OFF) AppleYellow else Color.White,
+                                modifier = Modifier.size(16.dp)
                             )
-                            .clickable {
-                                soundAndHaptics.tickHaptic()
-                                showStylesTray = !showStylesTray
-                                showQuickMenu = false
-                                showFormatTray = false
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "Estilos",
-                            tint = if (showStylesTray || uiState.style != PhotographicStyle.STANDARD) AppleYellow else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        }
                     }
 
-                    // 6-Dot Menu
+                    if (settings.showStyleIndicator) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (showStylesTray || uiState.style != PhotographicStyle.STANDARD) Color(0x33FFD60A) else GlassBg)
+                                .border(0.7.dp, if (showStylesTray || uiState.style != PhotographicStyle.STANDARD) AppleYellow else GlassBorder, CircleShape)
+                                .clickable {
+                                    soundAndHaptics.tickHaptic()
+                                    showStylesTray = !showStylesTray
+                                    showQuickMenu = false
+                                    showFormatTray = false
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "Estilos",
+                                tint = if (showStylesTray || uiState.style != PhotographicStyle.STANDARD) AppleYellow else Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    // 6-Dot Quick Controls
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(if (showQuickMenu) Color(0x33FFD60A) else GlassBg)
-                            .border(0.8.dp, if (showQuickMenu) AppleYellow else GlassBorder, CircleShape)
+                            .border(0.7.dp, if (showQuickMenu) AppleYellow else GlassBorder, CircleShape)
                             .clickable {
                                 soundAndHaptics.tickHaptic()
                                 showQuickMenu = !showQuickMenu
@@ -504,27 +574,36 @@ fun ICamScreen(volumeTrigger: Int) {
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Apps,
-                            contentDescription = "Menú",
-                            tint = if (showQuickMenu) AppleYellow else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Icon(Icons.Rounded.Apps, contentDescription = "Controles", tint = if (showQuickMenu) AppleYellow else Color.White, modifier = Modifier.size(16.dp))
+                    }
+
+                    // Settings Button (Ajustes de iCam)
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(GlassBg)
+                            .border(0.7.dp, GlassBorder, CircleShape)
+                            .clickable(enabled = !uiState.isRecording) {
+                                soundAndHaptics.tickHaptic()
+                                showFormatTray = false
+                                showQuickMenu = false
+                                showStylesTray = false
+                                showSettingsScreen = true
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Ajustes", tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
             }
 
-            // VIEWFINDER AREA (Exact math via BoxWithConstraints: ZERO squeeze in 4:3, 16:9, 1:1)
+            // VIEWFINDER AREA (Anti-squeeze BoxWithConstraints)
             BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = 4.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val maxW = maxWidth
-                val maxH = maxHeight
-                val boxW = min(maxW.value, maxH.value * effectiveAspect).dp
+                val boxW = min(maxWidth.value, maxHeight.value * effectiveAspect).dp
                 val boxH = (boxW.value / effectiveAspect).dp
 
                 Box(
@@ -545,11 +624,7 @@ fun ICamScreen(volumeTrigger: Int) {
                                     showZoomWheel = false
                                     focusPoint = offset
                                     if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
-                                        engine.focusAt(
-                                            offset.x / viewfinderSize.width,
-                                            offset.y / viewfinderSize.height,
-                                            lock = false
-                                        )
+                                        engine.focusAt(offset.x / viewfinderSize.width, offset.y / viewfinderSize.height, lock = false)
                                     }
                                     uiState = uiState.copy(isAeAfLocked = false)
                                     soundAndHaptics.tickHaptic()
@@ -557,11 +632,7 @@ fun ICamScreen(volumeTrigger: Int) {
                                 onLongPress = { offset ->
                                     focusPoint = offset
                                     if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
-                                        engine.focusAt(
-                                            offset.x / viewfinderSize.width,
-                                            offset.y / viewfinderSize.height,
-                                            lock = true
-                                        )
+                                        engine.focusAt(offset.x / viewfinderSize.width, offset.y / viewfinderSize.height, lock = true)
                                     }
                                     uiState = uiState.copy(isAeAfLocked = true)
                                     soundAndHaptics.shutterHaptic()
@@ -579,18 +650,25 @@ fun ICamScreen(volumeTrigger: Int) {
                             }
                         }
                 ) {
-                    // Camera TextureView with live GPU style + anti-squeeze transform
                     AndroidView(
                         factory = { ctx ->
                             TextureView(ctx).apply {
                                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                                         textureViewRef = this@apply
-                                        ImageProcessor.applyLiveStyleToView(this@apply, uiState.style, uiState.styleTone, uiState.styleColor)
+                                        ImageProcessor.applyLiveStyleToView(
+                                            this@apply,
+                                            uiState.style,
+                                            uiState.styleTone,
+                                            uiState.styleColor,
+                                            uiState.stylePalette,
+                                            isVideoFamily && settings.proResLogMode
+                                        )
                                         engine.openCamera(
                                             this@apply,
                                             uiState.mode,
                                             uiState.activeLens,
+                                            uiState.zoomDisplay,
                                             uiState.format,
                                             uiState.resolution,
                                             uiState.flashMode
@@ -607,8 +685,7 @@ fun ICamScreen(volumeTrigger: Int) {
                         modifier = Modifier.fillMaxSize().blur(blurRadius)
                     )
 
-                    // Rule of thirds grid
-                    if (uiState.showGrid && uiState.mode != CameraMode.PANO) {
+                    if (settings.showGrid && uiState.mode != CameraMode.PANO) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val c = Color(0x36FFFFFF)
                             drawLine(c, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), 1f)
@@ -618,20 +695,14 @@ fun ICamScreen(volumeTrigger: Int) {
                         }
                     }
 
-                    // Horizon leveler (turns yellow at 0°)
-                    if (uiState.showLevel && uiState.mode != CameraMode.PANO) {
-                        HorizonLevelOverlay(
-                            tiltDegrees = tiltDegrees,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
+                    if (settings.showLevel && uiState.mode != CameraMode.PANO) {
+                        HorizonLevelOverlay(tiltDegrees = tiltDegrees, modifier = Modifier.align(Alignment.Center))
                     }
 
-                    // Shutter flash pulse
                     if (showShutterFlash) {
                         Box(modifier = Modifier.fillMaxSize().background(Color(0xAA000000)))
                     }
 
-                    // Countdown overlay
                     if (countdownSeconds > 0) {
                         Text(
                             text = countdownSeconds.toString(),
@@ -642,43 +713,24 @@ fun ICamScreen(volumeTrigger: Int) {
                         )
                     }
 
-                    // Yellow Focus Reticle + Adjacent Sun Exposure Slider
+                    // Focus Reticle + Sun Slider
                     focusPoint?.let { pt ->
                         Row(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .offset {
-                                    IntOffset(
-                                        (pt.x - 36.dp.toPx()).roundToInt(),
-                                        (pt.y - 36.dp.toPx()).roundToInt()
-                                    )
-                                },
+                                .offset { IntOffset((pt.x - 36.dp.toPx()).roundToInt(), (pt.y - 36.dp.toPx()).roundToInt()) },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .border(1.4.dp, AppleYellow, RoundedCornerShape(4.dp))
-                            )
-                            // Sun exposure indicator bar
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
+                            Box(modifier = Modifier.size(72.dp).border(1.4.dp, AppleYellow, RoundedCornerShape(4.dp)))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Box(modifier = Modifier.width(1.5.dp).height(24.dp).background(Color(0x88FFD60A)))
-                                Icon(
-                                    imageVector = Icons.Rounded.WbSunny,
-                                    contentDescription = "Exposición",
-                                    tint = AppleYellow,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(Icons.Rounded.WbSunny, contentDescription = "Exposición", tint = AppleYellow, modifier = Modifier.size(18.dp))
                                 Box(modifier = Modifier.width(1.5.dp).height(24.dp).background(Color(0x88FFD60A)))
                             }
                         }
                     }
 
-                    // Panorama guide overlay
                     if (uiState.mode == CameraMode.PANO) {
                         PanoramaGuideBar(
                             isCapturing = uiState.isCapturingPano,
@@ -687,11 +739,38 @@ fun ICamScreen(volumeTrigger: Int) {
                             modifier = Modifier.align(Alignment.Center)
                         )
                     }
+
+                    // Macro Control Flower Button (bottom-left of viewfinder, like iPhone 17)
+                    if (settings.macroControl && uiState.hasUltraWide && uiState.activeLens != LensChoice.FRONT && !uiState.isRecording && uiState.mode != CameraMode.PANO) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(12.dp)
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (uiState.isMacroActive) AppleYellow else GlassBg)
+                                .border(0.8.dp, if (uiState.isMacroActive) AppleYellow else GlassBorder, CircleShape)
+                                .clickable {
+                                    soundAndHaptics.tickHaptic()
+                                    if (uiState.isMacroActive) {
+                                        reopenWithBlur(lens = LensChoice.MAIN, zoom = uiState.activeFusionFocal.zoom, macro = false)
+                                    } else {
+                                        reopenWithBlur(lens = LensChoice.ULTRA_WIDE, zoom = 1.0f, macro = true)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocalFlorist,
+                                contentDescription = "Macro",
+                                tint = if (uiState.isMacroActive) Color.Black else AppleYellow,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
                 }
 
-                // OVERLAYS ON TOP OF VIEWFINDER AREA
-
-                // 1. Format & Resolution / Video Quality Tray
+                // OVERLAYS
                 AnimatedVisibility(
                     visible = showFormatTray,
                     enter = fadeIn(),
@@ -708,20 +787,23 @@ fun ICamScreen(volumeTrigger: Int) {
                     ) {
                         if (isVideoFamily) {
                             Text("CALIDAD DE VIDEO", color = Color(0x99FFFFFF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 VideoQuality.entries.forEach { q ->
-                                    val selected = uiState.videoQuality == q
+                                    val selected = settings.videoQuality == q
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(if (selected) AppleYellow else Color(0x33FFFFFF))
                                             .clickable {
                                                 soundAndHaptics.tickHaptic()
+                                                val upd = settings.copy(videoQuality = q)
+                                                settings = upd
+                                                settingsRepo.save(upd)
                                                 uiState = uiState.copy(videoQuality = q)
                                             }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
-                                        Text(q.label, color = if (selected) Color.Black else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(q.label, color = if (selected) Color.Black else Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
@@ -766,7 +848,6 @@ fun ICamScreen(volumeTrigger: Int) {
                     }
                 }
 
-                // 2. Quick 6-Dot Menu
                 AnimatedVisibility(
                     visible = showQuickMenu,
                     enter = fadeIn(),
@@ -775,7 +856,7 @@ fun ICamScreen(volumeTrigger: Int) {
                 ) {
                     Column(
                         modifier = Modifier
-                            .width(250.dp)
+                            .width(248.dp)
                             .clip(RoundedCornerShape(22.dp))
                             .background(Color(0xD918181A))
                             .border(0.8.dp, GlassBorder, RoundedCornerShape(22.dp))
@@ -783,37 +864,27 @@ fun ICamScreen(volumeTrigger: Int) {
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            QuickPill("Flash: ${uiState.flashMode.label}", uiState.flashMode != FlashMode.OFF) {
-                                val next = FlashMode.entries[(uiState.flashMode.ordinal + 1) % FlashMode.entries.size]
-                                uiState = uiState.copy(flashMode = next)
-                                engine.setFlashMode(next)
-                                soundAndHaptics.tickHaptic()
-                            }
                             QuickPill("⏱ ${uiState.timerMode.label}", uiState.timerMode != TimerMode.OFF) {
                                 val next = TimerMode.entries[(uiState.timerMode.ordinal + 1) % TimerMode.entries.size]
                                 uiState = uiState.copy(timerMode = next)
                                 soundAndHaptics.tickHaptic()
                             }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             QuickPill("Aspecto: ${uiState.aspectRatio.label}", uiState.aspectRatio != AspectRatioMode.RATIO_4_3) {
                                 val next = AspectRatioMode.entries[(uiState.aspectRatio.ordinal + 1) % AspectRatioMode.entries.size]
                                 uiState = uiState.copy(aspectRatio = next)
                                 soundAndHaptics.tickHaptic()
                             }
-                            QuickPill(if (uiState.showGrid) "Cuadrícula" else "Sin guía", uiState.showGrid) {
-                                uiState = uiState.copy(showGrid = !uiState.showGrid)
-                                soundAndHaptics.tickHaptic()
-                            }
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            QuickPill("Nivel", uiState.showLevel) {
-                                uiState = uiState.copy(showLevel = !uiState.showLevel)
+                            QuickPill(if (settings.proResLogMode) "Log: Sí" else "Log: No", settings.proResLogMode) {
+                                val upd = settings.copy(proResLogMode = !settings.proResLogMode)
+                                settings = upd
+                                settingsRepo.save(upd)
                                 soundAndHaptics.tickHaptic()
                             }
-                            QuickPill("Espejo Selfie", uiState.mirrorFrontCamera) {
-                                uiState = uiState.copy(mirrorFrontCamera = !uiState.mirrorFrontCamera)
-                                soundAndHaptics.tickHaptic()
+                            QuickPill("Ajustes ⚙", false) {
+                                showQuickMenu = false
+                                showSettingsScreen = true
                             }
                         }
                         Column {
@@ -841,7 +912,6 @@ fun ICamScreen(volumeTrigger: Int) {
                     }
                 }
 
-                // 3. Photographic Styles 2D Pad Sheet
                 AnimatedVisibility(
                     visible = showStylesTray,
                     enter = fadeIn(),
@@ -852,21 +922,20 @@ fun ICamScreen(volumeTrigger: Int) {
                         selectedStyle = uiState.style,
                         tone = uiState.styleTone,
                         color = uiState.styleColor,
+                        palette = uiState.stylePalette,
                         onStyleSelect = {
                             soundAndHaptics.tickHaptic()
                             uiState = uiState.copy(style = it)
                         },
-                        onPadChange = { t, c ->
-                            uiState = uiState.copy(styleTone = t, styleColor = c)
-                        },
+                        onPadChange = { t, c -> uiState = uiState.copy(styleTone = t, styleColor = c) },
+                        onPaletteChange = { p -> uiState = uiState.copy(stylePalette = p) },
                         onReset = {
                             soundAndHaptics.tickHaptic()
-                            uiState = uiState.copy(style = PhotographicStyle.STANDARD, styleTone = 0f, styleColor = 0f)
+                            uiState = uiState.copy(style = PhotographicStyle.STANDARD, styleTone = 0f, styleColor = 0f, stylePalette = 0.75f)
                         }
                     )
                 }
 
-                // 4. Portrait Mode Controls (f/1.4..f/16 + Lighting)
                 if (uiState.mode == CameraMode.PORTRAIT && !showStylesTray && !showZoomWheel) {
                     PortraitControlBar(
                         fStop = uiState.portraitFStop,
@@ -880,7 +949,7 @@ fun ICamScreen(volumeTrigger: Int) {
                     )
                 }
 
-                // 5. Floating Zoom Pills + Semicircular Zoom Wheel
+                // Floating Zoom Pills with Fusion Camera (24mm / 28mm / 35mm) + Semicircular Wheel
                 if (uiState.activeLens != LensChoice.FRONT && !showStylesTray && uiState.mode != CameraMode.PANO) {
                     Column(
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
@@ -919,28 +988,27 @@ fun ICamScreen(volumeTrigger: Int) {
                                 val isSelected = uiState.activeLens == lens
                                 Box(
                                     modifier = Modifier
-                                        .size(if (isSelected) 36.dp else 30.dp)
+                                        .size(if (isSelected) 38.dp else 30.dp)
                                         .clip(CircleShape)
                                         .background(if (isSelected) Color(0x55000000) else Color.Transparent)
-                                        .border(
-                                            width = if (isSelected) 1.dp else 0.dp,
-                                            color = if (isSelected) AppleYellow else Color.Transparent,
-                                            shape = CircleShape
-                                        )
-                                        .pointerInput(lens, uiState.isRecording) {
+                                        .border(if (isSelected) 1.dp else 0.dp, if (isSelected) AppleYellow else Color.Transparent, CircleShape)
+                                        .pointerInput(lens, uiState.isRecording, uiState.activeLens, uiState.activeFusionFocal, settings) {
                                             detectTapGestures(
                                                 onTap = {
                                                     soundAndHaptics.tickHaptic()
-                                                    if (uiState.isRecording) {
+                                                    if (uiState.isRecording && settings.lockCameraInVideo) {
                                                         val z = if (lens == LensChoice.TELE_2X) 2f else 1f
                                                         uiState = uiState.copy(zoomDisplay = z)
                                                         engine.setZoomRatio(z)
+                                                    } else if (lens == LensChoice.MAIN && uiState.activeLens == LensChoice.MAIN) {
+                                                        // Tap 1x again -> Fusion Camera 24mm / 28mm / 35mm!
+                                                        cycleFusionFocal()
                                                     } else if (lens == LensChoice.TELE_2X && uiState.activeLens == LensChoice.MAIN) {
                                                         uiState = uiState.copy(activeLens = LensChoice.TELE_2X, zoomDisplay = 2.0f)
                                                         engine.setZoomRatio(2.0f)
                                                     } else if (lens == LensChoice.MAIN && uiState.activeLens == LensChoice.TELE_2X) {
-                                                        uiState = uiState.copy(activeLens = LensChoice.MAIN, zoomDisplay = 1.0f)
-                                                        engine.setZoomRatio(1.0f)
+                                                        uiState = uiState.copy(activeLens = LensChoice.MAIN, zoomDisplay = uiState.activeFusionFocal.zoom)
+                                                        engine.setZoomRatio(uiState.activeFusionFocal.zoom)
                                                     } else {
                                                         reopenWithBlur(lens = lens)
                                                     }
@@ -968,9 +1036,7 @@ fun ICamScreen(volumeTrigger: Int) {
 
             // BOTTOM LIQUID GLASS CONTROL DECK
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 16.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -979,7 +1045,7 @@ fun ICamScreen(volumeTrigger: Int) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left: Circular Gallery (or Snapshot button while recording video)
+                    // Left: Internal Gallery Button (or Snapshot while recording)
                     if (uiState.isRecording) {
                         Box(
                             modifier = Modifier
@@ -1000,41 +1066,32 @@ fun ICamScreen(volumeTrigger: Int) {
                                 .background(Color(0xFF1C1C1E))
                                 .border(1.dp, GlassBorder, CircleShape)
                                 .clickable {
-                                    lastMediaUri?.let { uri ->
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(uri, if (lastMediaIsVideo) "video/*" else "image/*")
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(intent)
-                                    }
+                                    soundAndHaptics.tickHaptic()
+                                    showGalleryScreen = true
                                 },
                             contentAlignment = Alignment.Center
                         ) {
                             if (lastThumb != null) {
                                 Image(
                                     bitmap = lastThumb!!.asImageBitmap(),
-                                    contentDescription = "Galería",
+                                    contentDescription = "Galería Interna",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
-                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Galería", tint = Color(0x88FFFFFF), modifier = Modifier.size(22.dp))
+                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = "Galería Interna", tint = Color(0xAAFFFFFF), modifier = Modifier.size(22.dp))
                             }
                         }
                     }
 
-                    // Center: Morphing Liquid Glass Shutter / Record Button
+                    // Center: Shutter / Record Morph Button
                     val activeRed = isVideoFamily || uiState.isCapturingPano
                     val isMorphSquare = uiState.isRecording || uiState.isCapturingPano
                     Box(
                         modifier = Modifier
                             .size(78.dp)
                             .clip(CircleShape)
-                            .border(
-                                width = 3.5.dp,
-                                brush = Brush.linearGradient(listOf(Color.White, Color(0x88FFFFFF), Color.White)),
-                                shape = CircleShape
-                            )
+                            .border(3.5.dp, Brush.linearGradient(listOf(Color.White, Color(0x88FFFFFF), Color.White)), CircleShape)
                             .padding(6.dp)
                             .clickable { triggerMainAction() },
                         contentAlignment = Alignment.Center
@@ -1062,22 +1119,14 @@ fun ICamScreen(volumeTrigger: Int) {
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Cameraswitch,
-                            contentDescription = "Cambiar cámara",
-                            tint = if (uiState.isRecording) Color(0x44FFFFFF) else Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        Icon(Icons.Rounded.Cameraswitch, contentDescription = "Cambiar cámara", tint = if (uiState.isRecording) Color(0x44FFFFFF) else Color.White, modifier = Modifier.size(24.dp))
                     }
                 }
 
-                // Bottom Mode Switcher
+                // Mode Bar
                 val scrollState = rememberScrollState(initial = 260)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(scrollState)
-                        .padding(horizontal = 36.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(scrollState).padding(horizontal = 36.dp),
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1087,11 +1136,7 @@ fun ICamScreen(volumeTrigger: Int) {
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(if (isSelected) GlassBg else Color.Transparent)
-                                .border(
-                                    width = if (isSelected) 0.7.dp else 0.dp,
-                                    color = if (isSelected) GlassBorder else Color.Transparent,
-                                    shape = CircleShape
-                                )
+                                .border(if (isSelected) 0.7.dp else 0.dp, if (isSelected) GlassBorder else Color.Transparent, CircleShape)
                                 .clickable(enabled = !uiState.isRecording && !uiState.isCapturingPano) {
                                     soundAndHaptics.tickHaptic()
                                     val wasVideo = isVideoFamily
@@ -1116,6 +1161,27 @@ fun ICamScreen(volumeTrigger: Int) {
                 }
             }
         }
+
+        // FULLSCREEN SETTINGS OVERLAY
+        if (showSettingsScreen) {
+            SettingsScreen(
+                settings = settings,
+                onUpdate = { updated ->
+                    settings = updated
+                    settingsRepo.save(updated)
+                    uiState = uiState.copy(
+                        videoQuality = updated.videoQuality,
+                        activeFusionFocal = updated.defaultFusionFocal
+                    )
+                },
+                onClose = { showSettingsScreen = false }
+            )
+        }
+
+        // FULLSCREEN INTERNAL GALLERY OVERLAY
+        if (showGalleryScreen) {
+            GalleryScreen(onClose = { showGalleryScreen = false })
+        }
     }
 }
 
@@ -1129,11 +1195,6 @@ private fun QuickPill(label: String, active: Boolean, onClick: () -> Unit) {
             .clickable { onClick() }
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        Text(
-            text = label,
-            color = if (active) AppleYellow else Color.White,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium
-        )
+        Text(text = label, color = if (active) AppleYellow else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
