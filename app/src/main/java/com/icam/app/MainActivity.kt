@@ -1,8 +1,9 @@
-﻿package com.icam.app
+package com.icam.app
 
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +24,7 @@ import com.icam.app.ui.ICamScreen
 class MainActivity : ComponentActivity() {
 
     private val hasCameraPermission = mutableStateOf(false)
+    private val volumeTrigger = mutableIntStateOf(0)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -46,20 +49,25 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             if (hasCameraPermission.value) {
-                ICamScreen()
+                ICamScreen(volumeTrigger = volumeTrigger.intValue)
             } else {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black),
+                    modifier = Modifier.fillMaxSize().background(Color.Black),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "iCam necesita permiso de cámara para iniciar",
-                        color = Color.White
-                    )
+                    Text(text = "iCam necesita permiso de cámara para iniciar", color = Color.White)
                 }
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (hasCameraPermission.value) {
+                volumeTrigger.intValue++
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 }
