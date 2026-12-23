@@ -80,13 +80,11 @@ fun CinematicEditorScreen(
     var previewSize by remember { mutableStateOf(IntSize.Zero) }
     var timelineWidthPx by remember { mutableFloatStateOf(1f) }
 
-    // Export state
     var isExporting by remember { mutableStateOf(false) }
     var exportProgress by remember { mutableFloatStateOf(0f) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     val cancelExportFlag = remember { AtomicBoolean(false) }
 
-    // 1. Inspect real duration & build filmstrip thumbnails
     LaunchedEffect(item.uri) {
         val (realDur, thumbs) = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
@@ -116,7 +114,6 @@ fun CinematicEditorScreen(
         }
     }
 
-    // 2. Render live preview frame with depth & Rack Focus whenever time or metadata changes
     LaunchedEffect(item.uri, currentTimeMs, meta.cinematicEnabled, meta.fStop, meta.keyframes) {
         if (isExporting) return@LaunchedEffect
         val (rendered, faces) = withContext(Dispatchers.Default) {
@@ -140,7 +137,6 @@ fun CinematicEditorScreen(
         }
     }
 
-    // 3. Smooth preview playback loop showing bokeh + Rack Focus transitions
     LaunchedEffect(isPlaying, durationMs) {
         if (!isPlaying) return@LaunchedEffect
         while (isActive && isPlaying) {
@@ -158,7 +154,7 @@ fun CinematicEditorScreen(
     fun addKeyframeAt(nx: Float, ny: Float, forcedTarget: FocusTargetType? = null) {
         if (!isEditingUnlocked) {
             scope.launch {
-                statusMessage = "Desbloquea la ediciÃ³n para mover el enfoque"
+                statusMessage = "Desbloquea la edici\u00F3n para mover el enfoque"
                 delay(1500)
                 statusMessage = null
             }
@@ -203,9 +199,7 @@ fun CinematicEditorScreen(
                 context = context,
                 sourceUri = item.uri,
                 meta = meta.copy(durationMs = durationMs),
-                onProgress = { p ->
-                    scope.launch(Dispatchers.Main) { exportProgress = p }
-                },
+                onProgress = { p -> scope.launch(Dispatchers.Main) { exportProgress = p } },
                 isCancelled = { cancelExportFlag.get() }
             )
             withContext(Dispatchers.Main) {
@@ -233,8 +227,6 @@ fun CinematicEditorScreen(
             .systemBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-
-            // TOP BAR: Cancelar Â· CINE Toggle Â· Æ’/2.8 Â· Lock Â· Listo
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -256,7 +248,6 @@ fun CinematicEditorScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Yellow CINE on/off pill
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -276,7 +267,6 @@ fun CinematicEditorScreen(
                         )
                     }
 
-                    // Aperture f-stop pill
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -289,14 +279,13 @@ fun CinematicEditorScreen(
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = "Æ’/${"%.1f".format(meta.fStop)}",
+                            text = "\u0192/${"%.1f".format(meta.fStop)}",
                             color = if (showFStopSlider) Color.Black else EditYellow,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
-                    // Edit/Tracking Lock icon (Yellow = editable, Grey = locked)
                     Box(
                         modifier = Modifier
                             .size(30.dp)
@@ -311,7 +300,7 @@ fun CinematicEditorScreen(
                     ) {
                         Icon(
                             imageVector = if (isEditingUnlocked) Icons.Rounded.CenterFocusStrong else Icons.Rounded.Lock,
-                            contentDescription = "Bloqueo de ediciÃ³n",
+                            contentDescription = "Bloqueo de edici\u00F3n",
                             tint = if (isEditingUnlocked) EditYellow else Color(0x99FFFFFF),
                             modifier = Modifier.size(16.dp)
                         )
@@ -329,7 +318,6 @@ fun CinematicEditorScreen(
                 }
             }
 
-            // PREVIEW FRAME AREA (Tap subject or background to add Rack Focus yellow dot)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -383,7 +371,6 @@ fun CinematicEditorScreen(
                 }
             }
 
-            // DEPTH SLIDER (f/2.0 .. f/16.0)
             if (showFStopSlider && meta.cinematicEnabled) {
                 Row(
                     modifier = Modifier
@@ -411,18 +398,16 @@ fun CinematicEditorScreen(
                             inactiveTrackColor = Color(0x44FFFFFF)
                         )
                     )
-                    Text("Æ’/${"%.1f".format(meta.fStop)}", color = EditYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("\u0192/${"%.1f".format(meta.fStop)}", color = EditYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
-            // BOTTOM TIMELINE + PLAYBACK + YELLOW KEYFRAME DOTS + TRASH CAN
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Controls row: Play/Pause Â· Timestamp Â· Quick Subject/Background Â· Precision Scrub Â· Trash selected dot
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -453,7 +438,6 @@ fun CinematicEditorScreen(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        // Quick Subject / Background Rack Focus pills
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -486,7 +470,6 @@ fun CinematicEditorScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        // Precision scrubbing toggle
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -508,7 +491,6 @@ fun CinematicEditorScreen(
                     }
                 }
 
-                // Selected Yellow Keyframe Action Bar (Trash Can to delete focus point, just like iPhone)
                 val selectedKf = meta.keyframes.firstOrNull { it.timeMs == selectedKeyframeTimeMs }
                 if (selectedKf != null) {
                     Row(
@@ -527,7 +509,7 @@ fun CinematicEditorScreen(
                             FocusTargetType.POINT -> "Punto personalizado"
                         }
                         Text(
-                            text = "Punto de enfoque Â· $targetLabel (${formatMs(selectedKf.timeMs)})",
+                            text = "Punto de enfoque \u00B7 $targetLabel (${formatMs(selectedKf.timeMs)})",
                             color = EditYellow,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -553,7 +535,6 @@ fun CinematicEditorScreen(
                     }
                 }
 
-                // FILMSTRIP TIMELINE WITH WHITE PLAYHEAD
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -589,21 +570,13 @@ fun CinematicEditorScreen(
                             )
                         }
                     }
-
-                    // White Playhead bar
                     val playheadFrac = (currentTimeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val px = playheadFrac * size.width
-                        drawLine(
-                            color = Color.White,
-                            start = Offset(px, 0f),
-                            end = Offset(px, size.height),
-                            strokeWidth = 3.dp.toPx()
-                        )
+                        drawLine(Color.White, Offset(px, 0f), Offset(px, size.height), 3.dp.toPx())
                     }
                 }
 
-                // YELLOW KEYFRAME DOTS TRACK (Tap any yellow circle to select & delete)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -625,10 +598,7 @@ fun CinematicEditorScreen(
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val cy = size.height / 2f
-                        // Track baseline
                         drawLine(Color(0x33FFFFFF), Offset(0f, cy), Offset(size.width, cy), 1.5.dp.toPx())
-
-                        // Yellow dots for each focus keyframe
                         meta.keyframes.forEach { kf ->
                             val frac = (kf.timeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                             val cx = frac * size.width
@@ -646,19 +616,16 @@ fun CinematicEditorScreen(
                 }
 
                 Text(
-                    text = "Toca el video para crear un punto amarillo de Rack Focus Â· Toca un punto amarillo para borrarlo",
+                    text = "Toca el video para crear un punto amarillo de Rack Focus \u00B7 Toca un punto amarillo para borrarlo",
                     color = Color(0x88FFFFFF),
                     fontSize = 10.sp
                 )
             }
         }
 
-        // EXPORTING PROGRESS OVERLAY
         if (isExporting) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xDD000000)),
+                modifier = Modifier.fillMaxSize().background(Color(0xDD000000)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -673,7 +640,7 @@ fun CinematicEditorScreen(
                 ) {
                     Text("Renderizando Modo Cine", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Aplicando Æ’/${"%.1f".format(meta.fStop)} y ${meta.keyframes.size} puntos de enfoque...",
+                        text = "Aplicando \u0192/${"%.1f".format(meta.fStop)} y ${meta.keyframes.size} puntos de enfoque...",
                         color = Color(0xAAFFFFFF),
                         fontSize = 12.sp
                     )

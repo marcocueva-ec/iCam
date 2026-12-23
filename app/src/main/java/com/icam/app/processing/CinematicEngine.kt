@@ -57,10 +57,6 @@ object CinematicEngine {
         Segmentation.getClient(opts)
     }
 
-    /**
-     * Runs lightweight ML Kit face tracking on a downscaled preview frame
-     * and returns normalized (0..1) face rectangles for the yellow iPhone corners.
-     */
     fun detectFacesFromBitmap(
         frame: Bitmap,
         lockedFaceId: Int?,
@@ -111,8 +107,96 @@ object CinematicEngine {
     }
 
     /**
-     * Extracts a single upright frame from a video Uri at timeMs for live Editor scrubbing.
+     * Generates a lightweight real-time bokeh overlay (transparent over the in-focus subject/plane
+     * so the crisp 60fps TextureView shines through, blurred over out-of-focus depth).
      */
+    fun renderLiveBokehOverlay(
+        frame: Bitmap,
+        fStop: Float,
+        focusTarget: FocusTargetType,
+        focusX: Float,
+        focusY: Float
+    ): Bitmap? {
+        if (fStop >= 15.5f) return null
+        val w = frame.width
+        val h = frame.height
+        val depthStrength = ((16f - fStop) / 14f).coerceIn(0.08f, 1f)
+        val radius = max(2, (depthStrength * 11f).roundToInt())
+
+        val blurred = fastBoxBlur(frame, radius)
+        val overlay = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(overlay)
+        val filterPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        // Try ML Kit fast stream segmentation for human subjects
+        var maskBmp: Bitmap? = null
+        var hasSubject = false
+        if (focusTarget != FocusTargetType.POINT) {
+            try {
+                val mask = Tasks.await(streamSegmenter.process(InputImage.fromBitmap(frame, 0)))
+                val mw = mask.width
+                val mh = mask.height
+                val buf = mask.buffer
+                buf.rewind()
+                val pixels = IntArray(mw * mh)
+                var fgCount = 0
+                for (i in pixels.indices) {
+                    val conf = buf.float
+                    if (conf > 0.5f) fgCount++
+                    val alpha = (((conf - 0.35f) / 0.42f).coerceIn(0f, 1f) * 255f).roundToInt()
+                    pixels[i] = Color.argb(alpha, 255, 255, 255)
+                }
+                val ratio = fgCount.toFloat() / pixels.size.toFloat()
+                if (ratio in 0.03f..0.92f) {
+                    hasSubject = true
+                    val raw = Bitmap.createBitmap(pixels, mw, mh, Bitmap.Config.ARGB_8888)
+                    maskBmp = fastBoxBlur(raw, 2)
+                    raw.recycle()
+                }
+            } catch (_: Exception) {
+                hasSubject = false
+            }
+        }
+
+        val fullRect = Rect(0, 0, w, h)
+        if (hasSubject && maskBmp != null) {
+            val layer = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
+            canvas.drawBitmap(blurred, null, fullRect, filterPaint)
+            val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                // Subject in focus -> cut out subject (DST_OUT) so live sharp subject shows through
+                // Background in focus -> keep only subject blurred (DST_IN) so live sharp background shows through
+                xfermode = PorterDuffXfermode(
+                    if (focusTarget == FocusTargetType.BACKGROUND) PorterDuff.Mode.DST_IN
+                    else PorterDuff.Mode.DST_OUT
+                )
+            }
+            canvas.drawBitmap(maskBmp, null, fullRect, maskPaint)
+            canvas.restoreToCount(layer)
+            maskBmp.recycle()
+        } else {
+            // Object / scene Rack Focus: radial transparent sharp window around tapped focus point
+            val layer = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
+            canvas.drawBitmap(blurred, null, fullRect, filterPaint)
+            val cx = focusX.coerceIn(0.08f, 0.92f) * w
+            val cy = focusY.coerceIn(0.08f, 0.92f) * h
+            val sharpR = max(w, h) * (0.24f + (1f - depthStrength) * 0.25f)
+            val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    cx, cy, sharpR,
+                    intArrayOf(Color.BLACK, Color.BLACK, Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.48f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+            }
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), cutPaint)
+            canvas.restoreToCount(layer)
+        }
+
+        blurred.recycle()
+        return overlay
+    }
+
     fun extractPreviewFrame(
         context: Context,
         uri: Uri,
@@ -140,11 +224,6 @@ object CinematicEngine {
         }
     }
 
-    /**
-     * Renders a single frame with Cinematic Depth (f/2.0..f/16.0) and smooth Rack Focus transitions.
-     * Uses ML Kit person segmentation when a subject is present, or radial focal-plane falloff for objects.
-     * Always returns a new Bitmap so the caller can manage source lifetime safely.
-     */
     fun renderCinematicFrame(
         source: Bitmap,
         meta: CinematicClipMetadata,
@@ -156,22 +235,18 @@ object CinematicEngine {
         }
 
         val resolved = CinematicMetadataStore.resolveFocusAt(meta, timeMs)
-        // Map f/2.0 (strong bokeh) .. f/16.0 (minimal bokeh)
         val depthStrength = ((16f - meta.fStop) / 14f).coerceIn(0.04f, 1f)
         val maxBlurRadius = max(2, (depthStrength * 16f).roundToInt())
 
         val w = source.width
         val h = source.height
 
-        // Run segmentation on compact frame for speed
         val segScale = min(1f, 320f / max(w, h).toFloat())
         val segW = max(64, (w * segScale).roundToInt())
         val segH = max(64, (h * segScale).roundToInt())
         val smallSeg = Bitmap.createScaledBitmap(source, segW, segH, true)
 
-        var subjectRatio = 0f
         var smoothMask: Bitmap? = null
-
         try {
             val segmenter = if (useStreamSegmenter) streamSegmenter else singleSegmenter
             val mask = Tasks.await(segmenter.process(InputImage.fromBitmap(smallSeg, 0)))
@@ -187,7 +262,7 @@ object CinematicEngine {
                 val alpha = (((conf - 0.34f) / 0.44f).coerceIn(0f, 1f) * 255f).roundToInt()
                 pixels[i] = Color.argb(alpha, 255, 255, 255)
             }
-            subjectRatio = fgCount.toFloat() / pixels.size.toFloat()
+            val subjectRatio = fgCount.toFloat() / pixels.size.toFloat()
             if (subjectRatio > 0.025f && subjectRatio < 0.94f) {
                 val rawMask = Bitmap.createBitmap(pixels, mw, mh, Bitmap.Config.ARGB_8888)
                 smoothMask = fastBoxBlur(rawMask, 2)
@@ -204,12 +279,10 @@ object CinematicEngine {
         val fullRect = Rect(0, 0, w, h)
         val filterPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-        // Case 1: Human subject detected AND user didn't pick an isolated object point outside the subject
         if (smoothMask != null && resolved.targetType != FocusTargetType.POINT) {
             val bgBlurAmount = (1f - resolved.backgroundSharpness).coerceIn(0f, 1f)
             val fgBlurAmount = (1f - resolved.subjectSharpness).coerceIn(0f, 1f)
 
-            // Draw background layer (sharp or blurred according to Rack Focus state)
             if (bgBlurAmount > 0.05f) {
                 val r = max(1, (maxBlurRadius * bgBlurAmount).roundToInt())
                 val blurredBg = createBlurredCopy(source, r)
@@ -219,7 +292,6 @@ object CinematicEngine {
                 canvas.drawBitmap(source, 0f, 0f, filterPaint)
             }
 
-            // Draw foreground subject layer (sharp or softly blurred during background Rack Focus)
             val layerId = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
             if (fgBlurAmount > 0.05f) {
                 val r = max(1, (maxBlurRadius * fgBlurAmount).roundToInt())
@@ -240,7 +312,6 @@ object CinematicEngine {
 
         smoothMask?.recycle()
 
-        // Case 2: Objects, products, or landscape shots (smooth focal-plane radial falloff around tapped point)
         val blurredFull = createBlurredCopy(source, maxBlurRadius)
         canvas.drawBitmap(blurredFull, null, fullRect, filterPaint)
         blurredFull.recycle()
@@ -253,9 +324,7 @@ object CinematicEngine {
         canvas.drawBitmap(source, 0f, 0f, filterPaint)
         val radialPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                focusPx,
-                focusPy,
-                sharpRadius,
+                focusPx, focusPy, sharpRadius,
                 intArrayOf(Color.BLACK, Color.BLACK, Color.TRANSPARENT),
                 floatArrayOf(0f, 0.45f, 1f),
                 Shader.TileMode.CLAMP
@@ -267,11 +336,6 @@ object CinematicEngine {
         return result
     }
 
-    /**
-     * Offline Cinematic Video Exporter:
-     * Renders every frame with the edited f-stop & Rack Focus keyframes, encodes clean H.264 MP4,
-     * preserves original audio track intact, and saves to DCIM/iCam.
-     */
     fun exportCinematicVideo(
         context: Context,
         sourceUri: Uri,
@@ -294,13 +358,11 @@ object CinematicEngine {
             val frameStepMs = 1000.0 / fps.toDouble()
             val totalFrames = max(1, (durationMs / frameStepMs).roundToInt())
 
-            // Grab first frame upright to determine exact orientation-corrected output dimensions
             val firstFrame = extractPreviewFrame(context, sourceUri, 0L, maxDim = 1280) ?: return null
             val outW = ((firstFrame.width / 16) * 16).coerceAtLeast(320)
             val outH = ((firstFrame.height / 16) * 16).coerceAtLeast(320)
             firstFrame.recycle()
 
-            // Inspect original audio track (if present)
             var audioTrackSrcIdx = -1
             var audioFormat: MediaFormat? = null
             try {
@@ -316,7 +378,6 @@ object CinematicEngine {
                 }
             } catch (_: Exception) {}
 
-            // Configure H.264 hardware encoder with Surface input (no B-frames for 1:1 timestamp order)
             val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, 16_000_000)
@@ -342,15 +403,11 @@ object CinematicEngine {
             val bufferInfo = MediaCodec.BufferInfo()
 
             fun drainEncoder(endOfStream: Boolean) {
-                if (endOfStream) {
-                    encoder.signalEndOfInputStream()
-                }
+                if (endOfStream) encoder.signalEndOfInputStream()
                 while (true) {
                     val outIdx = encoder.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
                     when {
-                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                            if (!endOfStream) break
-                        }
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> { if (!endOfStream) break }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (!muxerStarted) {
                                 muxerVideoTrack = activeMuxer.addTrack(encoder.outputFormat)
@@ -374,9 +431,7 @@ object CinematicEngine {
                                 activeMuxer.writeSampleData(muxerVideoTrack, encodedData, bufferInfo)
                             }
                             encoder.releaseOutputBuffer(outIdx, false)
-                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                                break
-                            }
+                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                         }
                     }
                 }
@@ -386,20 +441,12 @@ object CinematicEngine {
             val drawPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
             for (i in 0 until totalFrames) {
-                if (isCancelled()) {
-                    return null
-                }
+                if (isCancelled()) return null
                 val tMs = (i * frameStepMs).toLong().coerceAtMost(durationMs)
-                val srcFrame = retriever.getScaledFrameAtTime(
-                    tMs * 1000L,
-                    MediaMetadataRetriever.OPTION_CLOSEST,
-                    outW,
-                    outH
-                )
+                val srcFrame = retriever.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, outW, outH)
                 if (srcFrame != null) {
                     val rendered = renderCinematicFrame(srcFrame, meta, tMs, useStreamSegmenter = true)
                     srcFrame.recycle()
-
                     val canvas = inputSurface.lockCanvas(null)
                     try {
                         canvas.drawColor(Color.BLACK)
@@ -415,7 +462,6 @@ object CinematicEngine {
 
             drainEncoder(endOfStream = true)
 
-            // Mux original audio track without re-encoding
             if (muxerStarted && muxerAudioTrack >= 0 && audioTrackSrcIdx >= 0) {
                 try {
                     audioExtractor.selectTrack(audioTrackSrcIdx)

@@ -44,7 +44,6 @@ fun SettingsScreen(
             .background(IosBg)
             .systemBarsPadding()
     ) {
-        // iOS Top Navigation Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -61,7 +60,7 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(Icons.Rounded.ArrowBackIosNew, contentDescription = "Volver", tint = IosBlue, modifier = Modifier.size(15.dp))
-                Text("Cámara", color = IosBlue, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("C\u00E1mara", color = IosBlue, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
             Spacer(Modifier.width(16.dp))
             Text("Ajustes de iCam", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -74,8 +73,11 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // 1. GRABAR VIDEO
-            SettingsSection("GRABAR VIDEO", "Se recomienda 4K a 30 fps para movimiento natural o 4K a 24 fps para tomas estáticas cinematográficas.") {
+            // 1. GRABAR VIDEO Y MODO CINE
+            SettingsSection(
+                "GRABAR VIDEO Y MODO CINE",
+                "4K a 30 fps ofrece fluidez diaria y 4K a 24 fps aporta desenfoque de movimiento cinematogr\u00E1fico. El blur en vivo previsualiza la profundidad de campo en Modo Cine."
+            ) {
                 VideoQuality.entries.forEachIndexed { idx, q ->
                     RadioRow(
                         title = when (q) {
@@ -90,7 +92,11 @@ fun SettingsScreen(
                     if (idx < VideoQuality.entries.lastIndex) RowDivider()
                 }
                 RowDivider()
-                ToggleRow("Estabilización mejorada", settings.enhancedStabilization) {
+                ToggleRow("Desenfoque en vivo (Modo Cine)", settings.liveCinematicBlur) {
+                    onUpdate(settings.copy(liveCinematicBlur = it))
+                }
+                RowDivider()
+                ToggleRow("Estabilizaci\u00F3n mejorada", settings.enhancedStabilization) {
                     onUpdate(settings.copy(enhancedStabilization = it))
                 }
                 RowDivider()
@@ -98,7 +104,7 @@ fun SettingsScreen(
                     onUpdate(settings.copy(hdrVideo = it))
                 }
                 RowDivider()
-                ToggleRow("Bloquear cámara al grabar", settings.lockCameraInVideo) {
+                ToggleRow("Bloquear c\u00E1mara al grabar", settings.lockCameraInVideo) {
                     onUpdate(settings.copy(lockCameraInVideo = it))
                 }
                 RowDivider()
@@ -106,7 +112,7 @@ fun SettingsScreen(
                     onUpdate(settings.copy(lockWhiteBalance = it))
                 }
                 RowDivider()
-                ToggleRow("Apple Log / Video plano", settings.proResLogMode) {
+                ToggleRow("Video Log (perfil plano)", settings.proResLogMode) {
                     onUpdate(settings.copy(proResLogMode = it))
                 }
             }
@@ -121,31 +127,59 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. FORMATOS Y PRORAW
-            SettingsSection("FORMATOS", "Alta eficiencia guarda en HEIF. El control de ProRAW permite disparar en DNG crudo de sensor completo (50 MP o 12 MP) sin postprocesado.") {
+            // 3. FOTOGRAFIA COMPUTACIONAL (SMART HDR, NOCHE, LIVE, RETRATO AUTO)
+            SettingsSection(
+                "FOTOGRAF\u00CDA INTELIGENTE",
+                "Smart HDR fusiona 3 exposiciones para proteger cielos y levantar sombras. Retrato autom\u00E1tico muestra el bot\u00F3n \u0192 cuando detecta personas en modo Foto."
+            ) {
+                ToggleRow("Smart HDR (fusi\u00F3n 3 exposiciones)", settings.smartHdrEnabled) {
+                    onUpdate(settings.copy(smartHdrEnabled = it))
+                }
+                RowDivider()
+                ToggleRow("Modo Noche autom\u00E1tico", settings.nightModeAuto) {
+                    onUpdate(settings.copy(nightModeAuto = it))
+                }
+                RowDivider()
+                ToggleRow("Live Photos", settings.livePhotosEnabled) {
+                    onUpdate(settings.copy(livePhotosEnabled = it))
+                }
+                RowDivider()
+                ToggleRow("Retrato autom\u00E1tico en modo Foto", settings.autoPortraitInPhoto) {
+                    onUpdate(settings.copy(autoPortraitInPhoto = it))
+                }
+            }
+
+            // 4. FORMATOS Y PRORAW
+            SettingsSection(
+                "FORMATOS",
+                "Alta eficiencia guarda en HEIF. El control de ProRAW permite disparar en DNG crudo de sensor completo sin postprocesado."
+            ) {
                 RadioRow("Alta eficiencia (HEIF)", settings.defaultFormat == CaptureFormat.HEIF) {
                     onUpdate(settings.copy(defaultFormat = CaptureFormat.HEIF, lastFormat = CaptureFormat.HEIF))
                 }
                 RowDivider()
-                RadioRow("Más compatible (JPG)", settings.defaultFormat == CaptureFormat.JPEG) {
+                RadioRow("M\u00E1s compatible (JPG)", settings.defaultFormat == CaptureFormat.JPEG) {
                     onUpdate(settings.copy(defaultFormat = CaptureFormat.JPEG, lastFormat = CaptureFormat.JPEG))
                 }
                 RowDivider()
-                ToggleRow("Control de ProRAW y resolución", settings.proRawControlEnabled) {
+                ToggleRow("Control de ProRAW y resoluci\u00F3n", settings.proRawControlEnabled) {
                     onUpdate(settings.copy(proRawControlEnabled = it))
                 }
                 RowDivider()
-                RadioRow("Resolución base: 12 MP (Rápido)", settings.defaultResolution == PhotoResolution.MP12) {
+                RadioRow("Resoluci\u00F3n base: 12 MP (R\u00E1pido)", settings.defaultResolution == PhotoResolution.MP12) {
                     onUpdate(settings.copy(defaultResolution = PhotoResolution.MP12, lastResolution = PhotoResolution.MP12))
                 }
                 RowDivider()
-                RadioRow("Resolución base: 50 MP (Sensor completo)", settings.defaultResolution == PhotoResolution.MP50) {
+                RadioRow("Resoluci\u00F3n base: 50 MP (Sensor completo)", settings.defaultResolution == PhotoResolution.MP50) {
                     onUpdate(settings.copy(defaultResolution = PhotoResolution.MP50, lastResolution = PhotoResolution.MP50))
                 }
             }
 
-            // 4. CÁMARA FUSIÓN (24mm / 28mm / 35mm)
-            SettingsSection("CÁMARA FUSIÓN", "Toca el botón 1x para alternar entre los lentes virtuales del sensor principal (24 mm, 28 mm y 35 mm).") {
+            // 5. CAMARA FUSION
+            SettingsSection(
+                "C\u00C1MARA FUSI\u00D3N",
+                "Toca el bot\u00F3n 1x para alternar entre los lentes virtuales del sensor principal (24 mm, 28 mm y 35 mm)."
+            ) {
                 ToggleRow("Lente 28 mm (1.2x)", settings.fusion28mmEnabled) {
                     onUpdate(settings.copy(fusion28mmEnabled = it))
                 }
@@ -162,59 +196,62 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. CONSERVAR CONFIGURACIÓN
-            SettingsSection("CONSERVAR CONFIGURACIÓN", "Mantiene tus últimos ajustes activos al cerrar y volver a abrir iCam.") {
-                ToggleRow("Modo de cámara", settings.preserveCameraMode) {
+            // 6. CONSERVAR CONFIGURACION
+            SettingsSection("CONSERVAR CONFIGURACI\u00D3N") {
+                ToggleRow("Modo de c\u00E1mara", settings.preserveCameraMode) {
                     onUpdate(settings.copy(preserveCameraMode = it))
                 }
                 RowDivider()
-                ToggleRow("Estilos fotográficos", settings.preserveStyle) {
+                ToggleRow("Estilos fotogr\u00E1ficos", settings.preserveStyle) {
                     onUpdate(settings.copy(preserveStyle = it))
                 }
                 RowDivider()
-                ToggleRow("Control de ProRAW y resolución", settings.preserveProRaw) {
+                ToggleRow("Control de ProRAW y resoluci\u00F3n", settings.preserveProRaw) {
                     onUpdate(settings.copy(preserveProRaw = it))
                 }
                 RowDivider()
-                ToggleRow("Ajuste de exposición", settings.preserveExposure) {
+                ToggleRow("Ajuste de exposici\u00F3n", settings.preserveExposure) {
                     onUpdate(settings.copy(preserveExposure = it))
                 }
             }
 
-            // 6. COMPOSICIÓN Y LENTE
-            SettingsSection("COMPOSICIÓN Y LENTE", "Mantener desactivado 'Voltear cámara frontal' evita que los textos salgan invertidos en selfies.") {
-                ToggleRow("Cuadrícula", settings.showGrid) {
+            // 7. COMPOSICION Y LENTE
+            SettingsSection(
+                "COMPOSICI\u00D3N Y LENTE",
+                "Desactivar 'Voltear c\u00E1mara frontal' evita que los textos salgan invertidos en selfies. Mant\u00E9n pulsado el bot\u00F3n de 6 puntos para abrir estos ajustes al instante."
+            ) {
+                ToggleRow("Cuadr\u00EDcula", settings.showGrid) {
                     onUpdate(settings.copy(showGrid = it))
                 }
                 RowDivider()
-                ToggleRow("Nivel horizontal", settings.showLevel) {
+                ToggleRow("Nivel horizontal y cenital", settings.showLevel) {
                     onUpdate(settings.copy(showLevel = it))
                 }
                 RowDivider()
-                ToggleRow("Voltear cámara frontal", settings.mirrorFrontCamera) {
+                ToggleRow("Voltear c\u00E1mara frontal", settings.mirrorFrontCamera) {
                     onUpdate(settings.copy(mirrorFrontCamera = it))
                 }
                 RowDivider()
-                ToggleRow("Ráfaga con subir volumen", settings.volumeUpBurst) {
+                ToggleRow("R\u00E1faga con subir volumen", settings.volumeUpBurst) {
                     onUpdate(settings.copy(volumeUpBurst = it))
                 }
                 RowDivider()
-                ToggleRow("Control Macro (botón flor)", settings.macroControl) {
+                ToggleRow("Control Macro (bot\u00F3n flor)", settings.macroControl) {
                     onUpdate(settings.copy(macroControl = it))
                 }
                 RowDivider()
-                ToggleRow("Corrección de lente", settings.lensCorrection) {
+                ToggleRow("Correcci\u00F3n de lente", settings.lensCorrection) {
                     onUpdate(settings.copy(lensCorrection = it))
                 }
             }
 
-            // 7. INDICADORES (iOS 26)
+            // 8. INDICADORES
             SettingsSection("INDICADORES") {
                 ToggleRow("Indicador de Flash", settings.showFlashIndicator) {
                     onUpdate(settings.copy(showFlashIndicator = it))
                 }
                 RowDivider()
-                ToggleRow("Indicador de Estilos Fotográficos", settings.showStyleIndicator) {
+                ToggleRow("Indicador de Estilos Fotogr\u00E1ficos", settings.showStyleIndicator) {
                     onUpdate(settings.copy(showStyleIndicator = it))
                 }
             }

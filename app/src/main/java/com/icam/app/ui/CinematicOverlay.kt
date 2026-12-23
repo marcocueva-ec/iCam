@@ -32,9 +32,6 @@ private val CineYellow = Color(0xFFFFD60A)
 private val CineGlassBg = Color(0xCC141416)
 private val CineGlassBorder = Color(0x44FFFFFF)
 
-/**
- * Draws authentic iPhone Cinematic Mode face tracking corner brackets and Rack Focus target box.
- */
 @Composable
 fun CinematicFaceTrackingOverlay(
     faces: List<TrackedFace>,
@@ -49,7 +46,6 @@ fun CinematicFaceTrackingOverlay(
             val w = size.width
             val h = size.height
 
-            // Draw detected face corner brackets
             faces.forEach { face ->
                 val l = face.left * w
                 val t = face.top * h
@@ -66,20 +62,15 @@ fun CinematicFaceTrackingOverlay(
                     1.4.dp.toPx()
                 }
 
-                // Top-Left corner
                 drawLine(color, Offset(l, t), Offset(l + cornerLen, t), stroke, StrokeCap.Round)
                 drawLine(color, Offset(l, t), Offset(l, t + cornerLen), stroke, StrokeCap.Round)
-                // Top-Right corner
                 drawLine(color, Offset(r, t), Offset(r - cornerLen, t), stroke, StrokeCap.Round)
                 drawLine(color, Offset(r, t), Offset(r, t + cornerLen), stroke, StrokeCap.Round)
-                // Bottom-Left corner
                 drawLine(color, Offset(l, b), Offset(l + cornerLen, b), stroke, StrokeCap.Round)
                 drawLine(color, Offset(l, b), Offset(l, b - cornerLen), stroke, StrokeCap.Round)
-                // Bottom-Right corner
                 drawLine(color, Offset(r, b), Offset(r - cornerLen, b), stroke, StrokeCap.Round)
                 drawLine(color, Offset(r, b), Offset(r, b - cornerLen), stroke, StrokeCap.Round)
 
-                // Extra inner lock ticks when tracking is locked on this face
                 if (face.isLocked) {
                     val pad = 5.dp.toPx()
                     val innerLen = cornerLen * 0.55f
@@ -90,7 +81,6 @@ fun CinematicFaceTrackingOverlay(
                 }
             }
 
-            // Draw yellow Rack Focus box when focused on background or an object point
             if (focusTarget == FocusTargetType.BACKGROUND || focusTarget == FocusTargetType.POINT || faces.isEmpty()) {
                 val cx = focusX.coerceIn(0.08f, 0.92f) * w
                 val cy = focusY.coerceIn(0.08f, 0.92f) * h
@@ -113,7 +103,6 @@ fun CinematicFaceTrackingOverlay(
             }
         }
 
-        // Top subtle tracking / Rack Focus badge inside viewfinder
         val badgeText = when {
             isTrackingLocked && focusTarget == FocusTargetType.SUBJECT -> "SEGUIMIENTO BLOQUEADO"
             isTrackingLocked -> "FOCO BLOQUEADO"
@@ -134,12 +123,7 @@ fun CinematicFaceTrackingOverlay(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (isTrackingLocked) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = Color.Black,
-                        modifier = Modifier.size(11.dp)
-                    )
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color.Black, modifier = Modifier.size(11.dp))
                 }
                 Text(
                     text = badgeText,
@@ -153,9 +137,6 @@ fun CinematicFaceTrackingOverlay(
     }
 }
 
-/**
- * Compact floating telemetry bar for Cinematic Mode Pro (f-stop, Shutter, WB, Log/LUT).
- */
 @Composable
 fun CinematicQuickBar(
     fStop: Float,
@@ -183,20 +164,15 @@ fun CinematicQuickBar(
             tint = if (proTrayOpen) CineYellow else Color.White,
             modifier = Modifier.size(15.dp)
         )
-        Text(
-            text = "Æ’/${"%.1f".format(fStop)}",
-            color = CineYellow,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text("Â·", color = Color(0x66FFFFFF), fontSize = 11.sp)
+        Text(text = "\u0192/${"%.1f".format(fStop)}", color = CineYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text("\u00B7", color = Color(0x66FFFFFF), fontSize = 11.sp)
         Text(
             text = if (shutter == ShutterPreset.AUTO) "S: Auto" else shutter.label,
             color = if (shutter != ShutterPreset.AUTO) CineYellow else Color.White,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold
         )
-        Text("Â·", color = Color(0x66FFFFFF), fontSize = 11.sp)
+        Text("\u00B7", color = Color(0x66FFFFFF), fontSize = 11.sp)
         Text(
             text = whiteBalance.label,
             color = if (whiteBalance != WhiteBalancePreset.AUTO) CineYellow else Color.White,
@@ -204,7 +180,7 @@ fun CinematicQuickBar(
             fontWeight = FontWeight.SemiBold
         )
         if (logEnabled) {
-            Text("Â·", color = Color(0x66FFFFFF), fontSize = 11.sp)
+            Text("\u00B7", color = Color(0x66FFFFFF), fontSize = 11.sp)
             Text(
                 text = if (previewLut) "LOG+LUT" else "LOG",
                 color = CineYellow,
@@ -215,9 +191,6 @@ fun CinematicQuickBar(
     }
 }
 
-/**
- * Full Cinematic Mode Pro Control Sheet (Depth f/2.0-f/16, Shutter Speed, Kelvin WB, Log & Preview LUT).
- */
 @Composable
 fun CinematicProControlTray(
     fStop: Float,
@@ -243,7 +216,6 @@ fun CinematicProControlTray(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Depth / Aperture (f/2.0 .. f/16.0)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -251,7 +223,7 @@ fun CinematicProControlTray(
         ) {
             Column(modifier = Modifier.width(62.dp)) {
                 Text("PROF.", color = Color(0x99FFFFFF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Text("Æ’/${"%.1f".format(fStop)}", color = CineYellow, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("\u0192/${"%.1f".format(fStop)}", color = CineYellow, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
             Slider(
                 value = fStop,
@@ -266,9 +238,8 @@ fun CinematicProControlTray(
             )
         }
 
-        // 2. Shutter Speed (Auto / 1/24 .. 1/250)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("OBTURACIÃ“N (SHUTTER)", color = Color(0x99FFFFFF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Text("OBTURACI\u00D3N (SHUTTER)", color = Color(0x99FFFFFF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -293,7 +264,6 @@ fun CinematicProControlTray(
             }
         }
 
-        // 3. White Balance (Auto / Kelvin)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("BALANCE DE BLANCOS (KELVIN)", color = Color(0x99FFFFFF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
             Row(
@@ -320,11 +290,7 @@ fun CinematicProControlTray(
             }
         }
 
-        // 4. Apple Log + Preview LUT Monitoring
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -353,7 +319,7 @@ fun CinematicProControlTray(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (previewLut) "Preview LUT: SÃ" else "Preview LUT: NO",
+                    text = if (previewLut) "Preview LUT: S\u00CD" else "Preview LUT: NO",
                     color = if (logEnabled && previewLut) CineYellow else Color(0x88FFFFFF),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold

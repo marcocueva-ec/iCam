@@ -14,10 +14,10 @@ enum class PhotoResolution(val label: String) {
 }
 
 enum class VideoQuality(val label: String, val width: Int, val height: Int, val fps: Int) {
-    UHD_4K_24("4K Â· 24", 3840, 2160, 24),
-    UHD_4K_30("4K Â· 30", 3840, 2160, 30),
-    FHD_30("HD Â· 30", 1920, 1080, 30),
-    FHD_60("HD Â· 60", 1920, 1080, 60)
+    UHD_4K_24("4K \u00B7 24", 3840, 2160, 24),
+    UHD_4K_30("4K \u00B7 30", 3840, 2160, 30),
+    FHD_30("HD \u00B7 30", 1920, 1080, 30),
+    FHD_60("HD \u00B7 60", 1920, 1080, 60)
 }
 
 enum class CinematicResolution(val label: String, val width: Int, val height: Int) {
@@ -49,6 +49,14 @@ enum class WhiteBalancePreset(val label: String, val kelvin: Int?) {
     K_5600("5600K", 5600),
     K_6500("6500K", 6500),
     K_7500("7500K", 7500)
+}
+
+enum class NightModeSetting(val label: String, val frameCount: Int, val secondsHint: Int) {
+    OFF("No", 1, 0),
+    AUTO("Auto", 5, 2),
+    SEC_1("1 s", 4, 1),
+    SEC_3("3 s", 7, 3),
+    MAX("M\u00E1x", 10, 5)
 }
 
 enum class FocusTargetType {
@@ -90,9 +98,26 @@ data class CinematicClipMetadata(
     val keyframes: List<CinematicFocusKeyframe> = emptyList()
 )
 
+data class PhotoEditParams(
+    val style: PhotographicStyle = PhotographicStyle.STANDARD,
+    val styleTone: Float = 0f,
+    val styleColor: Float = 0f,
+    val stylePalette: Float = 0.75f,
+    val exposure: Float = 0f,       // -1.0 .. +1.0
+    val contrast: Float = 0f,       // -1.0 .. +1.0
+    val shadows: Float = 0f,        // -1.0 .. +1.0
+    val highlights: Float = 0f,     // -1.0 .. +1.0
+    val warmth: Float = 0f,         // -1.0 .. +1.0
+    val saturation: Float = 0f,     // -1.0 .. +1.0
+    val portraitEnabled: Boolean = false,
+    val portraitFStop: Float = 2.8f,
+    val portraitLighting: PortraitLighting = PortraitLighting.NATURAL,
+    val cropAspect: AspectRatioMode? = null
+)
+
 enum class AudioRecordMode(val label: String) {
     SPATIAL("Audio espacial"),
-    STEREO("EstÃ©reo"),
+    STEREO("Est\u00E9reo"),
     MONO("Mono")
 }
 
@@ -104,18 +129,18 @@ enum class FusionFocal(val mmLabel: String, val zoom: Float) {
 
 enum class CameraMode(val label: String) {
     TIME_LAPSE("TIME-LAPSE"),
-    SLO_MO("CÃM. LENTA"),
+    SLO_MO("C\u00C1M. LENTA"),
     VIDEO("VIDEO"),
     CINEMATIC("CINE"),
     PHOTO("FOTO"),
     PORTRAIT("RETRATO"),
-    PANO("PANORÃMICA")
+    PANO("PANOR\u00C1MICA")
 }
 
 enum class FlashMode(val label: String) {
     OFF("No"),
     AUTO("Auto"),
-    ON("SÃ­")
+    ON("S\u00ED")
 }
 
 enum class AspectRatioMode(val label: String, val ratio: Float) {
@@ -138,13 +163,13 @@ enum class LensChoice(val label: String, val displayZoom: Float) {
 }
 
 enum class PhotographicStyle(val label: String, val description: String) {
-    STANDARD("EstÃ¡ndar", "Ciencia de color equilibrada estilo Apple."),
-    NEUTRAL("Neutro", "Neutraliza matices cÃ¡lidos para tonos fieles."),
-    AMBER("Ãmbar", "AcentÃºa los tonos Ã¡mbar cÃ¡lidos."),
-    GOLD("Oro", "AcentÃºa los matices dorados en piel y luz."),
+    STANDARD("Est\u00E1ndar", "Ciencia de color equilibrada estilo Apple."),
+    NEUTRAL("Neutro", "Neutraliza matices c\u00E1lidos para tonos fieles."),
+    AMBER("\u00C1mbar", "Acent\u00FAa los tonos \u00E1mbar c\u00E1lidos."),
+    GOLD("Oro", "Acent\u00FAa los matices dorados en piel y luz."),
     ROSE_GOLD("Oro Rosa", "Aporta calidez suave con matiz rosado."),
     BRIGHT("Luminoso", "Levanta sombras y aporta claridad vibrante."),
-    DRAMATIC("DramÃ¡tico", "Contraste profundo y sombras intensas."),
+    DRAMATIC("Dram\u00E1tico", "Contraste profundo y sombras intensas."),
     STARK_BW("B&N Intenso", "Blanco y negro de alto contraste.")
 }
 
@@ -164,10 +189,15 @@ data class ICamSettings(
     val lockWhiteBalance: Boolean = false,
     val proResLogMode: Boolean = false,
     val audioMode: AudioRecordMode = AudioRecordMode.STEREO,
-    // Formats
+    // Formats & Computational Photo
     val defaultFormat: CaptureFormat = CaptureFormat.HEIF,
     val defaultResolution: PhotoResolution = PhotoResolution.MP12,
     val proRawControlEnabled: Boolean = true,
+    val smartHdrEnabled: Boolean = true,
+    val livePhotosEnabled: Boolean = false,
+    val nightModeAuto: Boolean = true,
+    val autoPortraitInPhoto: Boolean = true,
+    val liveCinematicBlur: Boolean = true,
     // Fusion Camera (24mm / 28mm / 35mm)
     val fusion28mmEnabled: Boolean = true,
     val fusion35mmEnabled: Boolean = true,
@@ -219,6 +249,15 @@ data class CameraUiState(
     val stylePalette: Float = 0.75f,
     val portraitFStop: Float = 2.8f,
     val portraitLighting: PortraitLighting = PortraitLighting.NATURAL,
+    // Computational Photo Modes (Night, Live Photo, Auto Portrait, Retina Flash)
+    val nightMode: NightModeSetting = NightModeSetting.AUTO,
+    val isLowLightDetected: Boolean = false,
+    val isCapturingNight: Boolean = false,
+    val nightCountdownSec: Int = 0,
+    val livePhotoActive: Boolean = false,
+    val autoPortraitDetected: Boolean = false,
+    val autoPortraitActive: Boolean = false,
+    val showRetinaFlash: Boolean = false,
     // Cinematic Mode Pro State
     val cineResolution: CinematicResolution = CinematicResolution.UHD_4K,
     val cineFps: CinematicFps = CinematicFps.FPS_24,
@@ -232,8 +271,12 @@ data class CameraUiState(
     val cineLockedFaceId: Int? = null,
     val cineFocusX: Float = 0.5f,
     val cineFocusY: Float = 0.45f,
-    // Capture status
+    // Video / QuickTake / Burst / Pano
     val isRecording: Boolean = false,
+    val isVideoPaused: Boolean = false,
+    val isQuickTakeActive: Boolean = false,
+    val isQuickTakeLocked: Boolean = false,
+    val burstCount: Int = 0,
     val recordingSeconds: Int = 0,
     val isCapturingPano: Boolean = false,
     val panoProgress: Float = 0f,
@@ -260,6 +303,8 @@ data class GalleryItem(
             displayName.endsWith(".dng", ignoreCase = true) -> "RAW"
             displayName.endsWith(".heic", ignoreCase = true) -> "HEIF"
             isCinematic -> "CINE"
+            displayName.contains("NIGHT", ignoreCase = true) -> "NOCHE"
+            displayName.contains("HDR", ignoreCase = true) -> "HDR"
             displayName.contains("SLOMO", ignoreCase = true) -> "SLO-MO"
             displayName.contains("TIMELAPSE", ignoreCase = true) -> "LAPSE"
             displayName.contains("PANO", ignoreCase = true) -> "PANO"

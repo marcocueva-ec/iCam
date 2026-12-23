@@ -46,7 +46,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.icam.app.camera.GalleryItem
 import com.icam.app.data.CinematicMetadataStore
+import com.icam.app.data.LivePhotoStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -64,13 +66,17 @@ fun GalleryScreen(onClose: () -> Unit) {
     var items by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
     var selectedItem by remember { mutableStateOf<GalleryItem?>(null) }
     var editingCineItem by remember { mutableStateOf<GalleryItem?>(null) }
+    var editingPhotoItem by remember { mutableStateOf<GalleryItem?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
 
     val deleteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
-            selectedItem?.let { CinematicMetadataStore.delete(context, it.displayName) }
+            selectedItem?.let {
+                CinematicMetadataStore.delete(context, it.displayName)
+                LivePhotoStore.delete(context, it.displayName)
+            }
             selectedItem = null
             refreshKey++
         }
@@ -88,6 +94,7 @@ fun GalleryScreen(onClose: () -> Unit) {
             } else {
                 context.contentResolver.delete(item.uri, null, null)
                 CinematicMetadataStore.delete(context, item.displayName)
+                LivePhotoStore.delete(context, item.displayName)
                 selectedItem = null
                 refreshKey++
             }
@@ -96,6 +103,7 @@ fun GalleryScreen(onClose: () -> Unit) {
                 try {
                     context.contentResolver.delete(item.uri, null, null)
                     CinematicMetadataStore.delete(context, item.displayName)
+                    LivePhotoStore.delete(context, item.displayName)
                     withContext(Dispatchers.Main) {
                         selectedItem = null
                         refreshKey++
@@ -123,8 +131,18 @@ fun GalleryScreen(onClose: () -> Unit) {
                     }
                 )
             }
+            editingPhotoItem != null -> {
+                PhotoEditorScreen(
+                    item = editingPhotoItem!!,
+                    onCancel = { editingPhotoItem = null },
+                    onSaved = {
+                        editingPhotoItem = null
+                        selectedItem = null
+                        refreshKey++
+                    }
+                )
+            }
             selectedItem == null -> {
-                // GRID VIEW
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier
@@ -143,10 +161,10 @@ fun GalleryScreen(onClose: () -> Unit) {
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(Icons.Rounded.ArrowBackIosNew, contentDescription = "Volver", tint = Color(0xFF0A84FF), modifier = Modifier.size(15.dp))
-                            Text("CÃ¡mara", color = Color(0xFF0A84FF), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("C\u00E1mara", color = Color(0xFF0A84FF), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("GalerÃ­a iCam", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text("Galer\u00EDa iCam", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                             Text("${items.size} elementos", color = Color(0xFF8E8E93), fontSize = 11.sp)
                         }
                     }
@@ -155,7 +173,7 @@ fun GalleryScreen(onClose: () -> Unit) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = Color(0x55FFFFFF), modifier = Modifier.size(48.dp))
-                                Text("AÃºn no hay fotos ni videos en iCam", color = Color(0x88FFFFFF), fontSize = 14.sp)
+                                Text("A\u00FAn no hay fotos ni videos en iCam", color = Color(0x88FFFFFF), fontSize = 14.sp)
                             }
                         }
                     } else {
@@ -178,6 +196,7 @@ fun GalleryScreen(onClose: () -> Unit) {
                     item = selectedItem!!,
                     onBack = { selectedItem = null },
                     onEditCinematic = { editingCineItem = selectedItem },
+                    onEditPhoto = { editingPhotoItem = selectedItem },
                     onDelete = { deleteMedia(selectedItem!!) }
                 )
             }
@@ -211,7 +230,7 @@ private fun GalleryGridTile(item: GalleryItem, onClick: () -> Unit) {
             )
         }
 
-        val highlightBadge = item.badge == "RAW" || item.badge == "CINE"
+        val highlightBadge = item.badge == "RAW" || item.badge == "CINE" || item.badge == "NOCHE" || item.badge == "HDR"
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -255,9 +274,11 @@ private fun GalleryDetailViewer(
     item: GalleryItem,
     onBack: () -> Unit,
     onEditCinematic: () -> Unit,
+    onEditPhoto: () -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showInfo by remember { mutableStateOf(false) }
 
     var scale by remember(item.uri) { mutableFloatStateOf(1f) }
@@ -267,6 +288,11 @@ private fun GalleryDetailViewer(
     var mediaPlayerRef by remember(item.uri) { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember(item.uri) { mutableStateOf(true) }
     var videoViewRef by remember(item.uri) { mutableStateOf<VideoView?>(null) }
+
+    // Live Photo state
+    val hasLive = remember(item.uri) { !item.isVideo && LivePhotoStore.hasLivePhoto(context, item.displayName) }
+    var isPlayingLive by remember(item.uri) { mutableStateOf(false) }
+    var liveFrameBmp by remember(item.uri) { mutableStateOf<Bitmap?>(null) }
 
     val fullBitmap by produceState<Bitmap?>(initialValue = null, key1 = item.uri) {
         if (!item.isVideo) {
@@ -288,6 +314,24 @@ private fun GalleryDetailViewer(
         }
     }
 
+    fun playLiveSequence() {
+        if (!hasLive || isPlayingLive) return
+        scope.launch {
+            isPlayingLive = true
+            val frames = withContext(Dispatchers.IO) { LivePhotoStore.loadFrames(context, item.displayName) }
+            if (frames.isNotEmpty()) {
+                for (f in frames) {
+                    liveFrameBmp = f
+                    delay(100)
+                }
+                delay(120)
+                liveFrameBmp = null
+                withContext(Dispatchers.IO) { frames.forEach { it.recycle() } }
+            }
+            isPlayingLive = false
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         if (item.isVideo) {
             AndroidView(
@@ -306,29 +350,32 @@ private fun GalleryDetailViewer(
                 },
                 modifier = Modifier.fillMaxSize().align(Alignment.Center)
             )
-        } else if (fullBitmap != null) {
-            Image(
-                bitmap = fullBitmap!!.asImageBitmap(),
-                contentDescription = item.displayName,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 5f)
-                            offset = if (scale > 1f) offset + pan else Offset.Zero
+        } else {
+            val shown = liveFrameBmp ?: fullBitmap
+            if (shown != null) {
+                Image(
+                    bitmap = shown.asImageBitmap(),
+                    contentDescription = item.displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                scale = (scale * zoom).coerceIn(1f, 5f)
+                                offset = if (scale > 1f) offset + pan else Offset.Zero
+                            }
                         }
-                    }
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offset.x,
-                        translationY = offset.y
-                    )
-            )
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y
+                        )
+                )
+            }
         }
 
-        // Top Bar with Edit Cinematic button for videos
+        // Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -346,12 +393,12 @@ private fun GalleryDetailViewer(
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.ArrowBackIosNew, contentDescription = "AtrÃ¡s", tint = Color.White, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.ArrowBackIosNew, contentDescription = "Atr\u00E1s", tint = Color.White, modifier = Modifier.size(16.dp))
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(item.displayName, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                val dateStr = SimpleDateFormat("dd MMM yyyy Â· HH:mm", Locale.getDefault()).format(Date(item.dateAddedSec * 1000L))
+                val dateStr = SimpleDateFormat("dd MMM yyyy \u00B7 HH:mm", Locale.getDefault()).format(Date(item.dateAddedSec * 1000L))
                 Text(dateStr, color = Color(0xAAFFFFFF), fontSize = 10.sp)
             }
 
@@ -368,30 +415,68 @@ private fun GalleryDetailViewer(
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = if (item.isCinematic) "Editar CINE" else "Cine Æ’",
+                        text = if (item.isCinematic) "Editar CINE" else "Cine \u0192",
                         color = if (item.isCinematic) Color.Black else GalYellow,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             } else {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (item.badge == "RAW") GalYellow else GalGlass)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = item.badge,
-                        color = if (item.badge == "RAW") Color.Black else Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                val isRaw = item.displayName.endsWith(".dng", ignoreCase = true)
+                if (!isRaw) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(GalGlass)
+                            .border(0.7.dp, Color(0x44FFFFFF), CircleShape)
+                            .clickable { onEditPhoto() }
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        Text("Editar", color = GalYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(GalYellow)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("RAW", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
 
-        // Video Playback & Slow-Mo Speed Controls (100% / 50% / 30% / 25%)
+        // LIVE Photo Play Pill (top-left below header)
+        if (hasLive) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 64.dp, start = 14.dp)
+                    .clip(CircleShape)
+                    .background(if (isPlayingLive) GalYellow else GalGlass)
+                    .border(0.7.dp, if (isPlayingLive) GalYellow else Color(0x55FFFFFF), CircleShape)
+                    .clickable { playLiveSequence() }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MotionPhotosOn,
+                    contentDescription = "LIVE",
+                    tint = if (isPlayingLive) Color.Black else GalYellow,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (isPlayingLive) "REPRODUCIENDO LIVE" else "LIVE \u00B7 Tocar",
+                    color = if (isPlayingLive) Color.Black else Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Video Playback & Slow-Mo Speedometer (100% / 50% / 30% / 25%)
         if (item.isVideo) {
             Row(
                 modifier = Modifier
@@ -454,8 +539,8 @@ private fun GalleryDetailViewer(
                 val mb = item.sizeBytes / (1024.0 * 1024.0)
                 Text(item.displayName, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text("Formato: ${item.badge} (${item.mimeType})", color = Color(0xCCFFFFFF), fontSize = 12.sp)
-                Text("Dimensiones: ${item.width} Ã— ${item.height} px", color = Color(0xCCFFFFFF), fontSize = 12.sp)
-                Text("TamaÃ±o: ${"%.2f".format(mb)} MB Â· Carpeta: DCIM/iCam", color = Color(0xCCFFFFFF), fontSize = 12.sp)
+                Text("Dimensiones: ${item.width} \u00D7 ${item.height} px", color = Color(0xCCFFFFFF), fontSize = 12.sp)
+                Text("Tama\u00F1o: ${"%.2f".format(mb)} MB \u00B7 Carpeta: DCIM/iCam", color = Color(0xCCFFFFFF), fontSize = 12.sp)
             }
         }
 

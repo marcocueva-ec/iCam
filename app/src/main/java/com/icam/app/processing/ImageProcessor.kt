@@ -17,16 +17,15 @@ import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
-import com.icam.app.camera.AspectRatioMode
-import com.icam.app.camera.CaptureFormat
-import com.icam.app.camera.PhotographicStyle
-import com.icam.app.camera.PortraitLighting
+import com.icam.app.camera.*
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -50,7 +49,6 @@ object ImageProcessor {
         isLogPreview: Boolean = false
     ): ColorMatrix {
         if (isLogPreview) {
-            // Flat, low-contrast ProRes Log style preview for grading
             val logMat = ColorMatrix().apply { setSaturation(0.55f) }
             val c = 0.76f
             val t = (-0.5f * c + 0.5f) * 255f + 12f
@@ -70,7 +68,6 @@ object ImageProcessor {
         val result = ColorMatrix()
         val p = palette.coerceIn(0f, 1f)
 
-        // Base Apple iPhone 17 color science: clean shadows, natural highlights, subtle warmth
         val baseR = 1.02f; val baseG = 1.00f; val baseB = 0.98f
         val baseContrast = 1.03f; val baseBright = 3f; val baseSat = 1.04f
 
@@ -109,7 +106,6 @@ object ImageProcessor {
         val brightness = lerp(baseBright, targetBright, p)
         val sat = lerp(baseSat, targetSat, p)
 
-        // Apply 2D Pad Tone (-1..+1) and Color (-1..+1)
         val finalContrast = (contrast - tone * 0.16f).coerceIn(0.75f, 1.5f)
         val finalBrightness = brightness + tone * 26f
         val finalSat = if (style == PhotographicStyle.STARK_BW && p > 0.5f) 0f
@@ -158,7 +154,7 @@ object ImageProcessor {
         isPortrait: Boolean,
         portraitFStop: Float,
         portraitLighting: PortraitLighting
-    ): Pair<Uri, String>? {
+    ): Triple<Uri, String, String>? {
         val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
         val upright = applyExifOrientation(decoded, rawBytes, isFrontCamera && mirrorFront)
         if (upright !== decoded) decoded.recycle()
@@ -185,6 +181,323 @@ object ImageProcessor {
         )
         styled.recycle()
         return saved
+    }
+
+    /**
+     * Smart HDR Exposure Fusion: merges 3 bracketed exposures (-1.5 EV, 0 EV, +1.3 EV)
+     * using well-exposedness Gaussian weights so skies stay detailed and shadows open up cleanly.
+     */
+    fun processAndSaveHdrPhoto(
+        context: Context,
+        framesBytes: List<ByteArray>,
+        format: CaptureFormat,
+        aspectRatio: AspectRatioMode,
+        style: PhotographicStyle,
+        styleTone: Float,
+        styleColor: Float,
+        stylePalette: Float,
+        isFrontCamera: Boolean,
+        mirrorFront: Boolean,
+        isPortrait: Boolean,
+        portraitFStop: Float,
+        portraitLighting: PortraitLighting
+    ): Triple<Uri, String, String>? {
+        if (framesBytes.size < 2) {
+            return processAndSavePhoto(
+                context, framesBytes.first(), format, aspectRatio, style, styleTone, styleColor,
+                stylePalette, isFrontCamera, mirrorFront, isPortrait, portraitFStop, portraitLighting
+            )
+        }
+
+        var w = 0
+        var h = 0
+        var rAcc: FloatArray? = null
+        var gAcc: FloatArray? = null
+        var bAcc: FloatArray? = null
+        var wAcc: FloatArray? = null
+        var rowPix: IntArray? = null
+
+        for (raw in framesBytes) {
+            val decoded = decodeSafeForFusion(raw, maxLongEdge = 2800) ?: continue
+            val upright = applyExifOrientation(decoded, raw, isFrontCamera && mirrorFront)
+            if (upright !== decoded) decoded.recycle()
+            val cropped = cropToAspectRatio(upright, aspectRatio)
+            if (cropped !== upright) upright.recycle()
+
+            val working = if (w == 0) {
+                w = cropped.width
+                h = cropped.height
+                val total = w * h
+                rAcc = FloatArray(total)
+                gAcc = FloatArray(total)
+                bAcc = FloatArray(total)
+                wAcc = FloatArray(total)
+                rowPix = IntArray(total)
+                cropped
+            } else if (cropped.width != w || cropped.height != h) {
+                val scaled = Bitmap.createScaledBitmap(cropped, w, h, true)
+                cropped.recycle()
+                scaled
+            } else {
+                cropped
+            }
+
+            val pix = rowPix!!
+            working.getPixels(pix, 0, w, 0, 0, w, h)
+            working.recycle()
+
+            val rA = rAcc!!; val gA = gAcc!!; val bA = bAcc!!; val wA = wAcc!!
+            for (i in pix.indices) {
+                val p = pix[i]
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                val lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                val diff = lum - 0.50f
+                // Gaussian well-exposedness weight (sigma = 0.23)
+                val weight = (exp(-(diff * diff) / 0.1058f) + 0.04f)
+                rA[i] += r * weight
+                gA[i] += g * weight
+                bA[i] += b * weight
+                wA[i] += weight
+            }
+        }
+
+        if (w == 0 || h == 0 || rAcc == null) return null
+
+        val outPix = rowPix!!
+        val rA = rAcc; val gA = gAcc!!; val bA = bAcc!!; val wA = wAcc!!
+        for (i in outPix.indices) {
+            val inv = 1f / wA[i].coerceAtLeast(0.001f)
+            val r = (rA[i] * inv).roundToInt().coerceIn(0, 255)
+            val g = (gA[i] * inv).roundToInt().coerceIn(0, 255)
+            val b = (bA[i] * inv).roundToInt().coerceIn(0, 255)
+            outPix[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        var fused = Bitmap.createBitmap(outPix, w, h, Bitmap.Config.ARGB_8888)
+        if (isPortrait) {
+            val p = applyPortraitBokeh(fused, portraitFStop, portraitLighting)
+            if (p !== fused) fused.recycle()
+            fused = p
+        }
+        val styled = applyStyleToBitmap(fused, style, styleTone, styleColor, stylePalette)
+        if (styled !== fused) fused.recycle()
+
+        val saved = saveBitmapToGallery(
+            context = context,
+            bitmap = styled,
+            preferHeif = (format == CaptureFormat.HEIF),
+            prefix = if (isPortrait) "ICAM_PORTRAIT_HDR" else "ICAM_HDR"
+        )
+        styled.recycle()
+        return saved
+    }
+
+    /**
+     * Night Mode Multi-Frame Stacking with motion/ghost rejection and gentle shadow lift.
+     */
+    fun processAndSaveNightPhoto(
+        context: Context,
+        framesBytes: List<ByteArray>,
+        format: CaptureFormat,
+        aspectRatio: AspectRatioMode,
+        style: PhotographicStyle,
+        styleTone: Float,
+        styleColor: Float,
+        stylePalette: Float,
+        isFrontCamera: Boolean,
+        mirrorFront: Boolean
+    ): Triple<Uri, String, String>? {
+        if (framesBytes.isEmpty()) return null
+
+        var w = 0
+        var h = 0
+        var refPix: IntArray? = null
+        var rAcc: FloatArray? = null
+        var gAcc: FloatArray? = null
+        var bAcc: FloatArray? = null
+        var wAcc: FloatArray? = null
+        var curPix: IntArray? = null
+
+        for ((idx, raw) in framesBytes.withIndex()) {
+            val decoded = decodeSafeForFusion(raw, maxLongEdge = 2600) ?: continue
+            val upright = applyExifOrientation(decoded, raw, isFrontCamera && mirrorFront)
+            if (upright !== decoded) decoded.recycle()
+            val cropped = cropToAspectRatio(upright, aspectRatio)
+            if (cropped !== upright) upright.recycle()
+
+            val working = if (w == 0) {
+                w = cropped.width
+                h = cropped.height
+                val total = w * h
+                refPix = IntArray(total)
+                curPix = IntArray(total)
+                rAcc = FloatArray(total)
+                gAcc = FloatArray(total)
+                bAcc = FloatArray(total)
+                wAcc = FloatArray(total)
+                cropped
+            } else if (cropped.width != w || cropped.height != h) {
+                val scaled = Bitmap.createScaledBitmap(cropped, w, h, true)
+                cropped.recycle()
+                scaled
+            } else {
+                cropped
+            }
+
+            val pix = if (idx == 0) refPix!! else curPix!!
+            working.getPixels(pix, 0, w, 0, 0, w, h)
+            working.recycle()
+
+            val rA = rAcc!!; val gA = gAcc!!; val bA = bAcc!!; val wA = wAcc!!
+            val ref = refPix!!
+            for (i in pix.indices) {
+                val p = pix[i]
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                val weight = if (idx == 0) {
+                    1.2f
+                } else {
+                    val rp = ref[i]
+                    val dr = abs(r - ((rp ushr 16) and 0xFF))
+                    val dg = abs(g - ((rp ushr 8) and 0xFF))
+                    val db = abs(b - (rp and 0xFF))
+                    val diff = (dr + dg + db) / 3f
+                    // Reject moving pixels to prevent ghosting while stacking static noise away
+                    if (diff < 22f) 1.0f else if (diff < 45f) 0.35f else 0.05f
+                }
+                rA[i] += r * weight
+                gA[i] += g * weight
+                bA[i] += b * weight
+                wA[i] += weight
+            }
+        }
+
+        if (w == 0 || h == 0 || rAcc == null) return null
+
+        val outPix = curPix!!
+        val rA = rAcc; val gA = gAcc!!; val bA = bAcc!!; val wA = wAcc!!
+        // Soft S-curve shadow lift tuned for low-light Night Mode
+        for (i in outPix.indices) {
+            val inv = 1f / wA[i].coerceAtLeast(0.001f)
+            val rf = liftShadow((rA[i] * inv) / 255f)
+            val gf = liftShadow((gA[i] * inv) / 255f)
+            val bf = liftShadow((bA[i] * inv) / 255f)
+            val r = (rf * 255f).roundToInt().coerceIn(0, 255)
+            val g = (gf * 255f).roundToInt().coerceIn(0, 255)
+            val b = (bf * 255f).roundToInt().coerceIn(0, 255)
+            outPix[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        val nightBmp = Bitmap.createBitmap(outPix, w, h, Bitmap.Config.ARGB_8888)
+        val styled = applyStyleToBitmap(nightBmp, style, styleTone, styleColor, stylePalette)
+        if (styled !== nightBmp) nightBmp.recycle()
+
+        val saved = saveBitmapToGallery(
+            context = context,
+            bitmap = styled,
+            preferHeif = (format == CaptureFormat.HEIF),
+            prefix = "ICAM_NIGHT"
+        )
+        styled.recycle()
+        return saved
+    }
+
+    private fun liftShadow(v: Float): Float {
+        val x = v.coerceIn(0f, 1f)
+        // Lifts dark shadows smoothly while rolling off highlights cleanly
+        return (x + 0.18f * x * (1f - x) * (1f - x) * 2.4f).coerceIn(0f, 1f)
+    }
+
+    private fun decodeSafeForFusion(bytes: ByteArray, maxLongEdge: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val longEdge = max(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (longEdge / sample > maxLongEdge) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    /**
+     * Full non-destructive Photo Editor renderer (Gallery -> Edit Photo).
+     */
+    fun renderEditedPhoto(source: Bitmap, params: PhotoEditParams): Bitmap {
+        var working = if (params.cropAspect != null) {
+            cropToAspectRatio(source, params.cropAspect)
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        }
+
+        if (params.portraitEnabled) {
+            val p = applyPortraitBokeh(working, params.portraitFStop, params.portraitLighting)
+            if (p !== working) working.recycle()
+            working = p
+        }
+
+        // Apply Photographic Style + manual Exposure/Contrast/Warmth/Saturation
+        val cm = buildStyleColorMatrix(params.style, params.styleTone, params.styleColor, params.stylePalette)
+        val extraSat = (1f + params.saturation * 0.65f).coerceIn(0f, 2f)
+        if (abs(params.saturation) > 0.01f) {
+            cm.postConcat(ColorMatrix().apply { setSaturation(extraSat) })
+        }
+
+        val c = (1f + params.contrast * 0.45f).coerceIn(0.55f, 1.65f)
+        val expShift = params.exposure * 55f
+        val rWarm = 1f + params.warmth * 0.14f
+        val bWarm = 1f - params.warmth * 0.14f
+        val t = (-0.5f * c + 0.5f) * 255f + expShift
+
+        cm.postConcat(
+            ColorMatrix(
+                floatArrayOf(
+                    rWarm * c, 0f, 0f, 0f, t,
+                    0f, c, 0f, 0f, t,
+                    0f, 0f, bWarm * c, 0f, t,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+
+        val graded = Bitmap.createBitmap(working.width, working.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(graded)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(cm)
+        }
+        canvas.drawBitmap(working, 0f, 0f, paint)
+        working.recycle()
+
+        // Apply Shadows & Highlights curve if modified
+        if (abs(params.shadows) > 0.02f || abs(params.highlights) > 0.02f) {
+            val w = graded.width
+            val h = graded.height
+            val pix = IntArray(w * h)
+            graded.getPixels(pix, 0, w, 0, 0, w, h)
+            val sAmt = params.shadows
+            val hAmt = params.highlights
+            val lut = IntArray(256) { i ->
+                val x = i / 255f
+                val shadowWeight = (1f - x) * (1f - x)
+                val highWeight = x * x
+                val y = (x + sAmt * 0.28f * shadowWeight * x * 2.5f + hAmt * 0.24f * highWeight * (1f - x) * 2.5f)
+                    .coerceIn(0f, 1f)
+                (y * 255f).roundToInt().coerceIn(0, 255)
+            }
+            for (i in pix.indices) {
+                val p = pix[i]
+                val a = (p ushr 24) and 0xFF
+                val r = lut[(p ushr 16) and 0xFF]
+                val g = lut[(p ushr 8) and 0xFF]
+                val b = lut[p and 0xFF]
+                pix[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            graded.setPixels(pix, 0, w, 0, 0, w, h)
+        }
+        return graded
     }
 
     private fun applyExifOrientation(bmp: Bitmap, bytes: ByteArray, mirrorX: Boolean): Bitmap {
@@ -242,7 +555,7 @@ object ImageProcessor {
         return out
     }
 
-    private fun applyPortraitBokeh(src: Bitmap, fStop: Float, lighting: PortraitLighting): Bitmap {
+    fun applyPortraitBokeh(src: Bitmap, fStop: Float, lighting: PortraitLighting): Bitmap {
         return try {
             val scale = min(1f, 640f / max(src.width, src.height))
             val segW = max(64, (src.width * scale).roundToInt())
@@ -371,7 +684,7 @@ object ImageProcessor {
         styleTone: Float,
         styleColor: Float,
         stylePalette: Float
-    ): Pair<Uri, String>? {
+    ): Triple<Uri, String, String>? {
         if (slices.size < 2) return null
         val h = slices.first().height
         val sliceW = slices.first().width
@@ -437,12 +750,13 @@ object ImageProcessor {
             if (videoTrackIndex < 0 || videoFormat == null) return false
 
             extractor.selectTrack(videoTrackIndex)
-            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val activeMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = activeMuxer
             if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
-                muxer.setOrientationHint(videoFormat.getInteger(MediaFormat.KEY_ROTATION))
+                activeMuxer.setOrientationHint(videoFormat.getInteger(MediaFormat.KEY_ROTATION))
             }
-            val outTrack = muxer.addTrack(videoFormat)
-            muxer.start()
+            val outTrack = activeMuxer.addTrack(videoFormat)
+            activeMuxer.start()
 
             val buffer = ByteBuffer.allocate(2 * 1024 * 1024)
             val info = MediaCodec.BufferInfo()
@@ -455,10 +769,10 @@ object ImageProcessor {
                 info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
                     MediaCodec.BUFFER_FLAG_KEY_FRAME
                 } else 0
-                muxer.writeSampleData(outTrack, buffer, info)
+                activeMuxer.writeSampleData(outTrack, buffer, info)
                 extractor.advance()
             }
-            muxer.stop()
+            activeMuxer.stop()
             true
         } catch (_: Exception) {
             false
@@ -473,7 +787,7 @@ object ImageProcessor {
         bitmap: Bitmap,
         preferHeif: Boolean,
         prefix: String
-    ): Pair<Uri, String>? {
+    ): Triple<Uri, String, String>? {
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
         if (preferHeif) {
@@ -484,8 +798,9 @@ object ImageProcessor {
                     Bitmap.createBitmap(bitmap, 0, 0, evenW, evenH)
                 } else bitmap
 
+                val name = "${prefix}_$ts.heic"
                 val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, "${prefix}_$ts.heic")
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
                     put(MediaStore.Images.Media.MIME_TYPE, "image/heic")
                     put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/iCam")
                 }
@@ -504,14 +819,21 @@ object ImageProcessor {
                         writer.close()
                     }
                     if (heifBmp !== bitmap) heifBmp.recycle()
-                    return uri to "HEIF guardado"
+                    val msg = when {
+                        prefix.contains("NIGHT") -> "Modo Noche HEIF"
+                        prefix.contains("HDR") -> "Smart HDR HEIF"
+                        prefix.contains("PORTRAIT") -> "Retrato HEIF"
+                        else -> "HEIF guardado"
+                    }
+                    return Triple(uri, msg, name)
                 }
                 if (heifBmp !== bitmap) heifBmp.recycle()
             } catch (_: Exception) {}
         }
 
+        val name = "${prefix}_$ts.jpg"
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "${prefix}_$ts.jpg")
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
             put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/iCam")
         }
@@ -520,8 +842,14 @@ object ImageProcessor {
         context.contentResolver.openOutputStream(uri)?.use { out ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, 97, out)
         }
-        return uri to if (prefix.contains("PORTRAIT")) "Retrato guardado"
-        else if (prefix.contains("PANO")) "Panorámica guardada"
-        else "Foto guardada"
+        val msg = when {
+            prefix.contains("NIGHT") -> "Modo Noche guardado"
+            prefix.contains("HDR") -> "Smart HDR guardado"
+            prefix.contains("PORTRAIT") -> "Retrato guardado"
+            prefix.contains("PANO") -> "Panor\u00E1mica guardada"
+            prefix.contains("EDIT") -> "Edici\u00F3n guardada"
+            else -> "Foto guardada"
+        }
+        return Triple(uri, msg, name)
     }
 }

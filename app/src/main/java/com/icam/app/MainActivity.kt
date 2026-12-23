@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import com.icam.app.ui.ICamScreen
+import com.icam.app.ui.ICamTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -56,17 +57,22 @@ class MainActivity : ComponentActivity() {
         permissionLauncher.launch(permsToRequest.toTypedArray())
 
         setContent {
-            if (hasCameraPermission.value) {
-                ICamScreen(
-                    volumeTrigger = volumeTrigger.intValue,
-                    burstTrigger = burstTrigger.intValue
-                )
-            } else {
-                Box(
-                    modifier = Modifier.fillMaxSize().background(Color.Black),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(text = "iCam necesita permiso de cámara para iniciar", color = Color.White)
+            ICamTheme {
+                if (hasCameraPermission.value) {
+                    ICamScreen(
+                        volumeTrigger = volumeTrigger.intValue,
+                        burstTrigger = burstTrigger.intValue
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(Color.Black),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "iCam necesita permiso de c\u00E1mara para iniciar",
+                            color = Color.White
+                        )
+                    }
                 }
             }
         }
