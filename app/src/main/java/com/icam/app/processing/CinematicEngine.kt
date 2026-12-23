@@ -332,7 +332,8 @@ object CinematicEngine {
             inputSurface = encoder.createInputSurface()
             encoder.start()
 
-            muxer = MediaMuxer(tempOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val activeMuxer = MediaMuxer(tempOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = activeMuxer
             var muxerStarted = false
             var muxerVideoTrack = -1
             var muxerAudioTrack = -1
@@ -352,11 +353,11 @@ object CinematicEngine {
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (!muxerStarted) {
-                                muxerVideoTrack = muxer.addTrack(encoder.outputFormat)
+                                muxerVideoTrack = activeMuxer.addTrack(encoder.outputFormat)
                                 if (audioFormat != null) {
-                                    muxerAudioTrack = muxer.addTrack(audioFormat)
+                                    muxerAudioTrack = activeMuxer.addTrack(audioFormat)
                                 }
-                                muxer.start()
+                                activeMuxer.start()
                                 muxerStarted = true
                             }
                         }
@@ -370,7 +371,7 @@ object CinematicEngine {
                                 encodedData.limit(bufferInfo.offset + bufferInfo.size)
                                 bufferInfo.presentationTimeUs = outputFrameIndex * frameDurationUs
                                 outputFrameIndex++
-                                muxer.writeSampleData(muxerVideoTrack, encodedData, bufferInfo)
+                                activeMuxer.writeSampleData(muxerVideoTrack, encodedData, bufferInfo)
                             }
                             encoder.releaseOutputBuffer(outIdx, false)
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -432,15 +433,15 @@ object CinematicEngine {
                         audioInfo.flags = if ((audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
                             MediaCodec.BUFFER_FLAG_KEY_FRAME
                         } else 0
-                        muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
+                        activeMuxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
                         audioExtractor.advance()
                     }
                 } catch (_: Exception) {}
             }
 
             onProgress(0.97f)
-            if (muxerStarted) muxer.stop()
-            muxer.release()
+            if (muxerStarted) activeMuxer.stop()
+            activeMuxer.release()
             muxer = null
 
             val displayName = "ICAM_CINE_EDIT_${timestamp()}.mp4"
