@@ -12,6 +12,7 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.camera2.params.TonemapCurve
 import android.media.Image
@@ -21,12 +22,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Range
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import androidx.core.content.ContextCompat
+import com.icam.app.data.CinematicMetadataStore
 import com.icam.app.processing.ImageProcessor
 import java.io.File
 import java.text.SimpleDateFormat
@@ -34,6 +37,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 class Camera2Engine(
@@ -79,7 +84,30 @@ class Camera2Engine(
     private var settings: ICamSettings = ICamSettings()
     private var isFrontActive: Boolean = false
 
+    // Cinematic Mode Pro runtime parameters
+    private var cineResolution: CinematicResolution = CinematicResolution.UHD_4K
+    private var cineFps: CinematicFps = CinematicFps.FPS_24
+    private var cineFStop: Float = 2.8f
+    private var cineShutter: ShutterPreset = ShutterPreset.AUTO
+    private var cineWhiteBalance: WhiteBalancePreset = WhiteBalancePreset.AUTO
+    private var cineLogEnabled: Boolean = false
+
+    // Baseline AE metering for smooth manual shutter ISO compensation
+    @Volatile private var lastAutoIso: Int = 200
+    @Volatile private var lastAutoExposureNs: Long = 16_666_667L
+
+    // Live Cinematic focus keyframe timeline
+    private val cineKfLock = Any()
+    private var recordingStartElapsedMs: Long = 0L
+    private val recordedKeyframes = mutableListOf<CinematicFocusKeyframe>()
+    private var lastCineFocusTarget: FocusTargetType = FocusTargetType.SUBJECT
+    private var lastCineFocusX: Float = 0.5f
+    private var lastCineFocusY: Float = 0.45f
+    private var lastCineFaceId: Int? = null
+    private var lastCineLocked: Boolean = false
+
     private var currentZoomRatio: Float = 1.0f
+    private var currentEvFloat: Float = 0.0f
     private var currentEvSteps: Int = 0
     private var currentFlashMode: FlashMode = FlashMode.OFF
     private var aeAfLocked: Boolean = false
@@ -88,6 +116,19 @@ class Camera2Engine(
     private val rawLock = Any()
     private var pendingRawImage: Image? = null
     private var pendingRawResult: TotalCaptureResult? = null
+
+    private val previewCaptureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult
+        ) {
+            if (currentMode != CameraMode.CINEMATIC || cineShutter == ShutterPreset.AUTO) {
+                result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (it > 0) lastAutoIso = it }
+                result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (it > 0L) lastAutoExposureNs = it }
+            }
+        }
+    }
 
     init {
         discoverCameras()
@@ -138,16 +179,33 @@ class Camera2Engine(
         activeStylePalette = palette
         activePortraitFStop = fStop
         activePortraitLighting = lighting
+        refreshRepeatingRequest()
+    }
 
-        // Live-refresh camera request parameters (stabilization, WB lock, Log curve, distortion correction)
-        val builder = previewRequestBuilder
-        val session = captureSession
-        if (builder != null && session != null && !isRecordingVideo) {
-            try {
-                applyCommonParameters(builder, forVideo = isVideoMode())
-                session.setRepeatingRequest(builder.build(), null, backgroundHandler)
-            } catch (_: Exception) {}
-        }
+    fun updateCinematicParams(
+        resolution: CinematicResolution,
+        fps: CinematicFps,
+        fStop: Float,
+        shutter: ShutterPreset,
+        whiteBalance: WhiteBalancePreset,
+        logEnabled: Boolean
+    ) {
+        cineResolution = resolution
+        cineFps = fps
+        cineFStop = fStop
+        cineShutter = shutter
+        cineWhiteBalance = whiteBalance
+        cineLogEnabled = logEnabled
+        refreshRepeatingRequest()
+    }
+
+    private fun refreshRepeatingRequest() {
+        val builder = previewRequestBuilder ?: return
+        val session = captureSession ?: return
+        try {
+            applyCommonParameters(builder, forVideo = isVideoMode())
+            session.setRepeatingRequest(builder.build(), previewCaptureCallback, backgroundHandler)
+        } catch (_: Exception) {}
     }
 
     fun start() {
@@ -209,11 +267,11 @@ class Camera2Engine(
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     cameraDevice = null
-                    onStatusMessage("Error de cámara ($error)")
+                    onStatusMessage("Error de cÃ¡mara ($error)")
                 }
             }, backgroundHandler)
         } catch (e: Exception) {
-            onStatusMessage("No se pudo abrir cámara: ${e.message}")
+            onStatusMessage("No se pudo abrir cÃ¡mara: ${e.message}")
         }
     }
 
@@ -240,7 +298,10 @@ class Camera2Engine(
     }
 
     private fun isVideoMode(): Boolean =
-        currentMode == CameraMode.VIDEO || currentMode == CameraMode.SLO_MO || currentMode == CameraMode.TIME_LAPSE
+        currentMode == CameraMode.VIDEO ||
+            currentMode == CameraMode.CINEMATIC ||
+            currentMode == CameraMode.SLO_MO ||
+            currentMode == CameraMode.TIME_LAPSE
 
     private fun createPreviewSession() {
         val device = cameraDevice ?: return
@@ -297,7 +358,7 @@ class Camera2Engine(
                             addTarget(previewSurface)
                             applyCommonParameters(this, forVideo = isVideoMode())
                         }
-                        session.setRepeatingRequest(previewRequestBuilder!!.build(), null, backgroundHandler)
+                        session.setRepeatingRequest(previewRequestBuilder!!.build(), previewCaptureCallback, backgroundHandler)
                     } catch (e: Exception) {
                         onStatusMessage("Error iniciando visor: ${e.message}")
                     }
@@ -312,7 +373,7 @@ class Camera2Engine(
         try {
             device.createCaptureSession(sessionConfig)
         } catch (e: Exception) {
-            onStatusMessage("Error creando sesión: ${e.message}")
+            onStatusMessage("Error creando sesiÃ³n: ${e.message}")
         }
     }
 
@@ -350,18 +411,53 @@ class Camera2Engine(
             ?: sizes.first()
     }
 
+    private fun kelvinToRggbGains(kelvin: Int): RggbChannelVector {
+        val temp = (kelvin.coerceIn(2000, 10000)) / 100.0
+        val r: Double
+        val g: Double
+        val b: Double
+        if (temp <= 66.0) {
+            r = 255.0
+            g = (99.4708025861 * ln(temp) - 161.1195681661).coerceIn(1.0, 255.0)
+            b = if (temp <= 19.0) 1.0 else (138.5177312231 * ln(temp - 10.0) - 305.0447927307).coerceIn(1.0, 255.0)
+        } else {
+            r = (329.698727446 * (temp - 60.0).pow(-0.1332047592)).coerceIn(1.0, 255.0)
+            g = (288.1221695283 * (temp - 60.0).pow(-0.0755148492)).coerceIn(1.0, 255.0)
+            b = 255.0
+        }
+        // Invert scene illuminant color to balance gains relative to green channel
+        val refRatioR = 255.0 / 238.0
+        val refRatioB = 212.0 / 238.0
+        val rGain = ((r / g) / refRatioR).toFloat().coerceIn(0.85f, 3.2f)
+        val bGain = ((b / g) / refRatioB).toFloat().coerceIn(0.85f, 3.2f)
+        return RggbChannelVector(rGain, 1.0f, 1.0f, bGain)
+    }
+
     private fun applyCommonParameters(builder: CaptureRequest.Builder, forVideo: Boolean = false) {
         val chars = currentCharacteristics
+        val isCinematic = (currentMode == CameraMode.CINEMATIC)
+        val useLog = (currentMode == CameraMode.VIDEO && settings.proResLogMode) ||
+            (isCinematic && cineLogEnabled)
+
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         builder.set(
             CaptureRequest.CONTROL_AF_MODE,
             if (forVideo) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
             else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
         )
-        builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
-        builder.set(CaptureRequest.CONTROL_AWB_LOCK, forVideo && settings.lockWhiteBalance && isRecordingVideo)
 
-        // Lens Distortion Correction (important for ultra-wide 0.5x)
+        // Manual White Balance (Kelvin) in Cinematic Mode vs Auto WB
+        if (isCinematic && cineWhiteBalance.kelvin != null) {
+            builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
+            builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+            builder.set(CaptureRequest.COLOR_CORRECTION_GAINS, kelvinToRggbGains(cineWhiteBalance.kelvin!!))
+        } else {
+            builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+            builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_HIGH_QUALITY)
+            builder.set(CaptureRequest.CONTROL_AWB_LOCK, forVideo && settings.lockWhiteBalance && isRecordingVideo)
+        }
+
+        // Lens Distortion Correction
         val distModes = chars?.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES)
         if (distModes != null) {
             val mode = if (settings.lensCorrection && distModes.contains(CaptureRequest.DISTORTION_CORRECTION_MODE_HIGH_QUALITY)) {
@@ -372,9 +468,9 @@ class Camera2Engine(
             builder.set(CaptureRequest.DISTORTION_CORRECTION_MODE, mode)
         }
 
-        // ProRes Log flat curve in Video mode vs High Quality tone mapping
+        // Log Flat Tonemap Curve vs High Quality
         val tonemapModes = chars?.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
-        if (forVideo && settings.proResLogMode && tonemapModes?.contains(CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE) == true) {
+        if (forVideo && useLog && tonemapModes?.contains(CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE) == true) {
             val logCurvePts = floatArrayOf(
                 0.00f, 0.06f,
                 0.05f, 0.22f,
@@ -392,7 +488,39 @@ class Camera2Engine(
             builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
             builder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
             builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
-            builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_HIGH_QUALITY)
+        }
+
+        // Manual Shutter Speed in Cinematic Mode (with auto-matched ISO + EV compensation)
+        val manualExposureNs = if (isCinematic) cineShutter.exposureNs else null
+        val expRange = chars?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val isoRange = chars?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+
+        if (manualExposureNs != null && expRange != null && isoRange != null) {
+            val clampedExp = manualExposureNs.coerceIn(expRange.lower, expRange.upper)
+            val ratio = (lastAutoExposureNs.toDouble() / clampedExp.toDouble()).coerceIn(0.05, 20.0)
+            val evMult = 2.0.pow(currentEvFloat.toDouble())
+            val computedIso = (lastAutoIso * ratio * evMult).roundToInt().coerceIn(isoRange.lower, isoRange.upper)
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, clampedExp)
+            builder.set(CaptureRequest.SENSOR_SENSITIVITY, computedIso)
+        } else {
+            if (forVideo) {
+                builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                if (currentFlashMode == FlashMode.ON) {
+                    builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+                } else {
+                    builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+                }
+            } else {
+                val aeMode = when (currentFlashMode) {
+                    FlashMode.OFF -> CaptureRequest.CONTROL_AE_MODE_ON
+                    FlashMode.AUTO -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
+                    FlashMode.ON -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+                }
+                builder.set(CaptureRequest.CONTROL_AE_MODE, aeMode)
+            }
+            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentEvSteps)
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, aeAfLocked)
         }
 
         if (forVideo) {
@@ -407,6 +535,7 @@ class Camera2Engine(
             val desiredFps = when (currentMode) {
                 CameraMode.SLO_MO -> 60
                 CameraMode.TIME_LAPSE -> 30
+                CameraMode.CINEMATIC -> cineFps.fps
                 else -> settings.videoQuality.fps
             }
             val matchedRange = fpsRanges?.firstOrNull { it.lower == desiredFps && it.upper == desiredFps }
@@ -414,21 +543,10 @@ class Camera2Engine(
             if (matchedRange != null) {
                 builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, matchedRange)
             }
-
-            if (currentFlashMode == FlashMode.ON) {
+            if (manualExposureNs != null && currentFlashMode == FlashMode.ON) {
                 builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
             }
-        } else {
-            val aeMode = when (currentFlashMode) {
-                FlashMode.OFF -> CaptureRequest.CONTROL_AE_MODE_ON
-                FlashMode.AUTO -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
-                FlashMode.ON -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
-            }
-            builder.set(CaptureRequest.CONTROL_AE_MODE, aeMode)
         }
-
-        builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentEvSteps)
-        builder.set(CaptureRequest.CONTROL_AE_LOCK, aeAfLocked)
 
         val zoomRange: Range<Float>? = chars?.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
         val clampedZoom = if (zoomRange != null) {
@@ -445,31 +563,22 @@ class Camera2Engine(
         val clamped = if (zoomRange != null) zoom.coerceIn(zoomRange.lower, zoomRange.upper) else zoom.coerceAtLeast(1.0f)
         try {
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
-            session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+            session.setRepeatingRequest(builder.build(), previewCaptureCallback, backgroundHandler)
         } catch (_: Exception) {}
     }
 
     fun setExposureBias(evFloat: Float) {
+        currentEvFloat = evFloat
         val chars = currentCharacteristics ?: return
         val range = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: return
         val step = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0.333f
         currentEvSteps = (evFloat / step).roundToInt().coerceIn(range.lower, range.upper)
-        val builder = previewRequestBuilder ?: return
-        val session = captureSession ?: return
-        try {
-            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, currentEvSteps)
-            session.setRepeatingRequest(builder.build(), null, backgroundHandler)
-        } catch (_: Exception) {}
+        refreshRepeatingRequest()
     }
 
     fun setFlashMode(mode: FlashMode) {
         currentFlashMode = mode
-        val builder = previewRequestBuilder ?: return
-        val session = captureSession ?: return
-        applyCommonParameters(builder, forVideo = isVideoMode())
-        try {
-            session.setRepeatingRequest(builder.build(), null, backgroundHandler)
-        } catch (_: Exception) {}
+        refreshRepeatingRequest()
     }
 
     fun lockForPanorama(lock: Boolean) {
@@ -478,8 +587,46 @@ class Camera2Engine(
         try {
             builder.set(CaptureRequest.CONTROL_AE_LOCK, lock)
             builder.set(CaptureRequest.CONTROL_AWB_LOCK, lock)
-            session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+            session.setRepeatingRequest(builder.build(), previewCaptureCallback, backgroundHandler)
         } catch (_: Exception) {}
+    }
+
+    /**
+     * Moves optical focus on LYT-700C and logs a Rack Focus keyframe when recording in Cinematic Mode.
+     */
+    fun recordCinematicFocusKeyframe(
+        targetType: FocusTargetType,
+        focusX: Float,
+        focusY: Float,
+        faceId: Int? = null,
+        isLocked: Boolean = false,
+        isUserCreated: Boolean = true
+    ) {
+        lastCineFocusTarget = targetType
+        lastCineFocusX = focusX
+        lastCineFocusY = focusY
+        lastCineFaceId = faceId
+        lastCineLocked = isLocked
+
+        focusAt(focusX, focusY, lock = isLocked)
+
+        if (isRecordingVideo && currentMode == CameraMode.CINEMATIC) {
+            val timeMs = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(0L)
+            val kf = CinematicFocusKeyframe(
+                timeMs = timeMs,
+                targetType = targetType,
+                focusX = focusX,
+                focusY = focusY,
+                faceId = faceId,
+                isLocked = isLocked,
+                isUserCreated = isUserCreated
+            )
+            synchronized(cineKfLock) {
+                val merged = CinematicMetadataStore.addOrReplaceKeyframe(recordedKeyframes, kf)
+                recordedKeyframes.clear()
+                recordedKeyframes.addAll(merged)
+            }
+        }
     }
 
     fun focusAt(normX: Float, normY: Float, lock: Boolean) {
@@ -505,7 +652,9 @@ class Camera2Engine(
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, metering)
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-            builder.set(CaptureRequest.CONTROL_AE_LOCK, lock)
+            if (currentMode != CameraMode.CINEMATIC || cineShutter == ShutterPreset.AUTO) {
+                builder.set(CaptureRequest.CONTROL_AE_LOCK, lock)
+            }
             session.capture(builder.build(), null, backgroundHandler)
 
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
@@ -516,7 +665,7 @@ class Camera2Engine(
                     else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
                 )
             }
-            session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+            session.setRepeatingRequest(builder.build(), previewCaptureCallback, backgroundHandler)
         } catch (_: Exception) {}
     }
 
@@ -531,7 +680,7 @@ class Camera2Engine(
                 if (isVideoMode()) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
                 else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
             )
-            session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+            session.setRepeatingRequest(builder.build(), previewCaptureCallback, backgroundHandler)
         } catch (_: Exception) {}
     }
 
@@ -572,18 +721,19 @@ class Camera2Engine(
     }
 
     fun startRecording(onStarted: () -> Unit, onFailed: (String) -> Unit) {
-        val device = cameraDevice ?: return onFailed("Cámara no lista")
+        val device = cameraDevice ?: return onFailed("CÃ¡mara no lista")
         val tv = textureView ?: return onFailed("Visor no listo")
         val st = tv.surfaceTexture ?: return onFailed("Superficie no lista")
         val chars = currentCharacteristics ?: return onFailed("Sensor no listo")
 
         val hasAudioPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        val includeAudio = (currentMode == CameraMode.VIDEO) && hasAudioPerm
+        val includeAudio = (currentMode == CameraMode.VIDEO || currentMode == CameraMode.CINEMATIC) && hasAudioPerm
 
         val (vidW, vidH, vidFps) = when (currentMode) {
             CameraMode.SLO_MO -> Triple(1920, 1080, 60)
             CameraMode.TIME_LAPSE -> Triple(1920, 1080, 30)
+            CameraMode.CINEMATIC -> Triple(cineResolution.width, cineResolution.height, cineFps.fps)
             else -> Triple(settings.videoQuality.width, settings.videoQuality.height, settings.videoQuality.fps)
         }
 
@@ -613,10 +763,13 @@ class Camera2Engine(
             recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             recorder.setOutputFile(outFile.absolutePath)
+
+            val isLogActive = (currentMode == CameraMode.VIDEO && settings.proResLogMode) ||
+                (currentMode == CameraMode.CINEMATIC && cineLogEnabled)
             val bitrate = when {
-                chosenSize.width >= 3840 && settings.proResLogMode -> 60_000_000
-                chosenSize.width >= 3840 -> 45_000_000
-                else -> 20_000_000
+                chosenSize.width >= 3840 && isLogActive -> 65_000_000
+                chosenSize.width >= 3840 -> 50_000_000
+                else -> 22_000_000
             }
             recorder.setVideoEncodingBitRate(bitrate)
             recorder.setVideoFrameRate(if (currentMode == CameraMode.TIME_LAPSE) 30 else vidFps)
@@ -625,7 +778,7 @@ class Camera2Engine(
             }
             recorder.setVideoSize(chosenSize.width, chosenSize.height)
             recorder.setVideoEncoder(
-                if (settings.hdrVideo || settings.proResLogMode) MediaRecorder.VideoEncoder.HEVC
+                if (settings.hdrVideo || isLogActive) MediaRecorder.VideoEncoder.HEVC
                 else MediaRecorder.VideoEncoder.H264
             )
             if (includeAudio) {
@@ -658,18 +811,35 @@ class Camera2Engine(
                         captureSession = session
                         try {
                             isRecordingVideo = true
+                            recordingStartElapsedMs = SystemClock.elapsedRealtime()
+                            if (currentMode == CameraMode.CINEMATIC) {
+                                synchronized(cineKfLock) {
+                                    recordedKeyframes.clear()
+                                    recordedKeyframes.add(
+                                        CinematicFocusKeyframe(
+                                            timeMs = 0L,
+                                            targetType = lastCineFocusTarget,
+                                            focusX = lastCineFocusX,
+                                            focusY = lastCineFocusY,
+                                            faceId = lastCineFaceId,
+                                            isLocked = lastCineLocked,
+                                            isUserCreated = false
+                                        )
+                                    )
+                                }
+                            }
                             previewRequestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                                 addTarget(previewSurface)
                                 addTarget(recorderSurface)
                                 applyCommonParameters(this, forVideo = true)
                             }
-                            session.setRepeatingRequest(previewRequestBuilder!!.build(), null, backgroundHandler)
+                            session.setRepeatingRequest(previewRequestBuilder!!.build(), previewCaptureCallback, backgroundHandler)
                             recorder.start()
                             onStarted()
                         } catch (e: Exception) {
                             isRecordingVideo = false
                             cleanupRecorder()
-                            onFailed("Error iniciando grabación: ${e.message}")
+                            onFailed("Error iniciando grabaciÃ³n: ${e.message}")
                         }
                     }
 
@@ -693,6 +863,11 @@ class Camera2Engine(
         isRecordingVideo = false
         val recordedMode = currentMode
         val rawFile = tempVideoFile
+        val durationMs = (SystemClock.elapsedRealtime() - recordingStartElapsedMs).coerceAtLeast(500L)
+        val snapFStop = cineFStop
+        val snapFps = cineFps.fps
+        val snapLog = cineLogEnabled
+        val snapKeyframes = synchronized(cineKfLock) { recordedKeyframes.toList() }
 
         try {
             captureSession?.stopRepeating()
@@ -714,40 +889,57 @@ class Camera2Engine(
                         slowFile = outSlow
                     }
                 }
-                val label = when (recordedMode) {
-                    CameraMode.SLO_MO -> "Cám. Lenta guardada"
-                    CameraMode.TIME_LAPSE -> "Time-Lapse guardado"
-                    else -> if (settings.proResLogMode) "Video Log guardado" else "Video guardado"
-                }
-                val savedUri = copyVideoToGallery(finalFile, recordedMode)
+                val savedPair = copyVideoToGallery(finalFile, recordedMode, snapLog)
                 rawFile.delete()
                 slowFile?.delete()
-                if (savedUri != null) {
+                if (savedPair != null) {
+                    val (savedUri, clipName) = savedPair
+                    if (recordedMode == CameraMode.CINEMATIC) {
+                        CinematicMetadataStore.save(
+                            context,
+                            CinematicClipMetadata(
+                                clipName = clipName,
+                                cinematicEnabled = true,
+                                fStop = snapFStop,
+                                fps = snapFps,
+                                isLog = snapLog,
+                                durationMs = durationMs,
+                                keyframes = snapKeyframes
+                            )
+                        )
+                    }
+                    val label = when (recordedMode) {
+                        CameraMode.SLO_MO -> "CÃ¡m. Lenta guardada"
+                        CameraMode.TIME_LAPSE -> "Time-Lapse guardado"
+                        CameraMode.CINEMATIC -> "Clip Cine guardado Â· Editable"
+                        else -> if (settings.proResLogMode) "Video Log guardado" else "Video guardado"
+                    }
                     onMediaSaved(savedUri, label, true)
                 }
             }
         }
     }
 
-    private fun copyVideoToGallery(file: File, mode: CameraMode): Uri? {
+    private fun copyVideoToGallery(file: File, mode: CameraMode, isCineLog: Boolean): Pair<Uri, String>? {
         return try {
             val prefix = when (mode) {
                 CameraMode.SLO_MO -> "ICAM_SLOMO"
                 CameraMode.TIME_LAPSE -> "ICAM_TIMELAPSE"
+                CameraMode.CINEMATIC -> if (isCineLog) "ICAM_CINE_LOG" else "ICAM_CINE"
                 else -> if (settings.proResLogMode) "ICAM_LOG" else "ICAM_VID"
             }
+            val displayName = "${prefix}_${timestamp()}.mp4"
             val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, "${prefix}_${timestamp()}.mp4")
+                put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                 put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/iCam")
             }
             val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-            if (uri != null) {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    file.inputStream().use { inp -> inp.copyTo(out) }
-                }
+                ?: return null
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { inp -> inp.copyTo(out) }
             }
-            uri
+            uri to displayName
         } catch (_: Exception) { null }
     }
 

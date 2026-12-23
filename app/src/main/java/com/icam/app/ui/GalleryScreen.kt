@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.icam.app.camera.GalleryItem
+import com.icam.app.data.CinematicMetadataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,12 +63,14 @@ fun GalleryScreen(onClose: () -> Unit) {
 
     var items by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
     var selectedItem by remember { mutableStateOf<GalleryItem?>(null) }
+    var editingCineItem by remember { mutableStateOf<GalleryItem?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
 
     val deleteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
+            selectedItem?.let { CinematicMetadataStore.delete(context, it.displayName) }
             selectedItem = null
             refreshKey++
         }
@@ -84,6 +87,7 @@ fun GalleryScreen(onClose: () -> Unit) {
                 deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
             } else {
                 context.contentResolver.delete(item.uri, null, null)
+                CinematicMetadataStore.delete(context, item.displayName)
                 selectedItem = null
                 refreshKey++
             }
@@ -91,6 +95,7 @@ fun GalleryScreen(onClose: () -> Unit) {
             scope.launch(Dispatchers.IO) {
                 try {
                     context.contentResolver.delete(item.uri, null, null)
+                    CinematicMetadataStore.delete(context, item.displayName)
                     withContext(Dispatchers.Main) {
                         selectedItem = null
                         refreshKey++
@@ -106,62 +111,76 @@ fun GalleryScreen(onClose: () -> Unit) {
             .background(Color.Black)
             .systemBarsPadding()
     ) {
-        if (selectedItem == null) {
-            // GRID VIEW
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+        when {
+            editingCineItem != null -> {
+                CinematicEditorScreen(
+                    item = editingCineItem!!,
+                    onCancel = { editingCineItem = null },
+                    onExported = { _, _ ->
+                        editingCineItem = null
+                        selectedItem = null
+                        refreshKey++
+                    }
+                )
+            }
+            selectedItem == null -> {
+                // GRID VIEW
+                Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0xFF1C1C1E))
-                            .clickable { onClose() }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.ArrowBackIosNew, contentDescription = "Volver", tint = Color(0xFF0A84FF), modifier = Modifier.size(15.dp))
-                        Text("Cámara", color = Color(0xFF0A84FF), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("Galería iCam", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text("${items.size} elementos", color = Color(0xFF8E8E93), fontSize = 11.sp)
-                    }
-                }
-
-                if (items.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = Color(0x55FFFFFF), modifier = Modifier.size(48.dp))
-                            Text("Aún no hay fotos ni videos en iCam", color = Color(0x88FFFFFF), fontSize = 14.sp)
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xFF1C1C1E))
+                                .clickable { onClose() }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.ArrowBackIosNew, contentDescription = "Volver", tint = Color(0xFF0A84FF), modifier = Modifier.size(15.dp))
+                            Text("CÃ¡mara", color = Color(0xFF0A84FF), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("GalerÃ­a iCam", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text("${items.size} elementos", color = Color(0xFF8E8E93), fontSize = 11.sp)
                         }
                     }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        contentPadding = PaddingValues(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(items, key = { it.uri.toString() }) { item ->
-                            GalleryGridTile(item = item, onClick = { selectedItem = item })
+
+                    if (items.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = Color(0x55FFFFFF), modifier = Modifier.size(48.dp))
+                                Text("AÃºn no hay fotos ni videos en iCam", color = Color(0x88FFFFFF), fontSize = 14.sp)
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            contentPadding = PaddingValues(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(items, key = { it.uri.toString() }) { item ->
+                                GalleryGridTile(item = item, onClick = { selectedItem = item })
+                            }
                         }
                     }
                 }
             }
-        } else {
-            // FULLSCREEN VIEWER (PHOTO + ZOOM OR VIDEO + SLO-MO SPEED)
-            GalleryDetailViewer(
-                item = selectedItem!!,
-                onBack = { selectedItem = null },
-                onDelete = { deleteMedia(selectedItem!!) }
-            )
+            else -> {
+                GalleryDetailViewer(
+                    item = selectedItem!!,
+                    onBack = { selectedItem = null },
+                    onEditCinematic = { editingCineItem = selectedItem },
+                    onDelete = { deleteMedia(selectedItem!!) }
+                )
+            }
         }
     }
 }
@@ -192,24 +211,27 @@ private fun GalleryGridTile(item: GalleryItem, onClick: () -> Unit) {
             )
         }
 
-        // Format badge top-left
+        val highlightBadge = item.badge == "RAW" || item.badge == "CINE"
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(5.dp)
                 .clip(RoundedCornerShape(4.dp))
-                .background(Color(0xAA000000))
+                .background(if (item.badge == "CINE") GalYellow else Color(0xAA000000))
                 .padding(horizontal = 5.dp, vertical = 2.dp)
         ) {
             Text(
                 text = item.badge,
-                color = if (item.badge == "RAW") GalYellow else Color.White,
+                color = when {
+                    item.badge == "CINE" -> Color.Black
+                    highlightBadge -> GalYellow
+                    else -> Color.White
+                },
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold
             )
         }
 
-        // Video duration bottom-right
         if (item.isVideo) {
             val totalSec = (item.durationMs / 1000L).coerceAtLeast(1L)
             Text(
@@ -232,16 +254,15 @@ private fun GalleryGridTile(item: GalleryItem, onClick: () -> Unit) {
 private fun GalleryDetailViewer(
     item: GalleryItem,
     onBack: () -> Unit,
+    onEditCinematic: () -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
     var showInfo by remember { mutableStateOf(false) }
 
-    // Photo zoom state
     var scale by remember(item.uri) { mutableFloatStateOf(1f) }
     var offset by remember(item.uri) { mutableStateOf(Offset.Zero) }
 
-    // Video speed state (iPhone 17 slow-mo speedometer: 100%, 50%, 30%, 25%)
     var playbackSpeed by remember(item.uri) { mutableFloatStateOf(1.0f) }
     var mediaPlayerRef by remember(item.uri) { mutableStateOf<MediaPlayer?>(null) }
     var isPlaying by remember(item.uri) { mutableStateOf(true) }
@@ -307,7 +328,7 @@ private fun GalleryDetailViewer(
             )
         }
 
-        // Top Bar
+        // Top Bar with Edit Cinematic button for videos
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -325,27 +346,48 @@ private fun GalleryDetailViewer(
                     .clickable { onBack() },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.ArrowBackIosNew, contentDescription = "Atrás", tint = Color.White, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.ArrowBackIosNew, contentDescription = "AtrÃ¡s", tint = Color.White, modifier = Modifier.size(16.dp))
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(item.displayName, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                val dateStr = SimpleDateFormat("dd MMM yyyy · HH:mm", Locale.getDefault()).format(Date(item.dateAddedSec * 1000L))
+                val dateStr = SimpleDateFormat("dd MMM yyyy Â· HH:mm", Locale.getDefault()).format(Date(item.dateAddedSec * 1000L))
                 Text(dateStr, color = Color(0xAAFFFFFF), fontSize = 10.sp)
             }
 
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (item.badge == "RAW") GalYellow else GalGlass)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = item.badge,
-                    color = if (item.badge == "RAW") Color.Black else Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
-                )
+            if (item.isVideo) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (item.isCinematic) GalYellow else GalGlass)
+                        .border(0.7.dp, if (item.isCinematic) GalYellow else Color(0x44FFFFFF), CircleShape)
+                        .clickable {
+                            videoViewRef?.pause()
+                            onEditCinematic()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = if (item.isCinematic) "Editar CINE" else "Cine Æ’",
+                        color = if (item.isCinematic) Color.Black else GalYellow,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (item.badge == "RAW") GalYellow else GalGlass)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = item.badge,
+                        color = if (item.badge == "RAW") Color.Black else Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -397,7 +439,6 @@ private fun GalleryDetailViewer(
             }
         }
 
-        // EXIF / File Info Card
         if (showInfo) {
             Column(
                 modifier = Modifier
@@ -413,12 +454,11 @@ private fun GalleryDetailViewer(
                 val mb = item.sizeBytes / (1024.0 * 1024.0)
                 Text(item.displayName, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text("Formato: ${item.badge} (${item.mimeType})", color = Color(0xCCFFFFFF), fontSize = 12.sp)
-                Text("Dimensiones: ${item.width} × ${item.height} px", color = Color(0xCCFFFFFF), fontSize = 12.sp)
-                Text("Tamaño: ${"%.2f".format(mb)} MB · Carpeta: DCIM/iCam", color = Color(0xCCFFFFFF), fontSize = 12.sp)
+                Text("Dimensiones: ${item.width} Ã— ${item.height} px", color = Color(0xCCFFFFFF), fontSize = 12.sp)
+                Text("TamaÃ±o: ${"%.2f".format(mb)} MB Â· Carpeta: DCIM/iCam", color = Color(0xCCFFFFFF), fontSize = 12.sp)
             }
         }
 
-        // Bottom Action Bar (Share · Info · Delete)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

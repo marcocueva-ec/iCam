@@ -14,15 +14,85 @@ enum class PhotoResolution(val label: String) {
 }
 
 enum class VideoQuality(val label: String, val width: Int, val height: Int, val fps: Int) {
-    UHD_4K_24("4K · 24", 3840, 2160, 24),
-    UHD_4K_30("4K · 30", 3840, 2160, 30),
-    FHD_30("HD · 30", 1920, 1080, 30),
-    FHD_60("HD · 60", 1920, 1080, 60)
+    UHD_4K_24("4K Â· 24", 3840, 2160, 24),
+    UHD_4K_30("4K Â· 30", 3840, 2160, 30),
+    FHD_30("HD Â· 30", 1920, 1080, 30),
+    FHD_60("HD Â· 60", 1920, 1080, 60)
 }
+
+enum class CinematicResolution(val label: String, val width: Int, val height: Int) {
+    UHD_4K("4K", 3840, 2160),
+    FHD_1080("HD", 1920, 1080)
+}
+
+enum class CinematicFps(val label: String, val fps: Int) {
+    FPS_24("24", 24),
+    FPS_30("30", 30)
+}
+
+enum class ShutterPreset(val label: String, val exposureNs: Long?) {
+    AUTO("A", null),
+    S_1_24("1/24", 41_666_667L),
+    S_1_48("1/48", 20_833_333L),
+    S_1_50("1/50", 20_000_000L),
+    S_1_60("1/60", 16_666_667L),
+    S_1_100("1/100", 10_000_000L),
+    S_1_120("1/120", 8_333_333L),
+    S_1_250("1/250", 4_000_000L)
+}
+
+enum class WhiteBalancePreset(val label: String, val kelvin: Int?) {
+    AUTO("Auto", null),
+    K_3200("3200K", 3200),
+    K_4000("4000K", 4000),
+    K_5200("5200K", 5200),
+    K_5600("5600K", 5600),
+    K_6500("6500K", 6500),
+    K_7500("7500K", 7500)
+}
+
+enum class FocusTargetType {
+    SUBJECT,
+    BACKGROUND,
+    POINT
+}
+
+data class TrackedFace(
+    val trackingId: Int,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val isPrimaryFocus: Boolean = false,
+    val isLocked: Boolean = false
+) {
+    val centerX: Float get() = (left + right) * 0.5f
+    val centerY: Float get() = (top + bottom) * 0.5f
+}
+
+data class CinematicFocusKeyframe(
+    val timeMs: Long,
+    val targetType: FocusTargetType,
+    val focusX: Float,
+    val focusY: Float,
+    val faceId: Int? = null,
+    val isLocked: Boolean = false,
+    val isUserCreated: Boolean = true
+)
+
+data class CinematicClipMetadata(
+    val clipName: String,
+    val cinematicEnabled: Boolean = true,
+    val fStop: Float = 2.8f,
+    val fps: Int = 24,
+    val isLog: Boolean = false,
+    val durationMs: Long = 0L,
+    val keyframes: List<CinematicFocusKeyframe> = emptyList()
+)
 
 enum class AudioRecordMode(val label: String) {
     SPATIAL("Audio espacial"),
-    STEREO("Estéreo"),
+    STEREO("EstÃ©reo"),
     MONO("Mono")
 }
 
@@ -34,17 +104,18 @@ enum class FusionFocal(val mmLabel: String, val zoom: Float) {
 
 enum class CameraMode(val label: String) {
     TIME_LAPSE("TIME-LAPSE"),
-    SLO_MO("CÁM. LENTA"),
+    SLO_MO("CÃM. LENTA"),
     VIDEO("VIDEO"),
+    CINEMATIC("CINE"),
     PHOTO("FOTO"),
     PORTRAIT("RETRATO"),
-    PANO("PANORÁMICA")
+    PANO("PANORÃMICA")
 }
 
 enum class FlashMode(val label: String) {
     OFF("No"),
     AUTO("Auto"),
-    ON("Sí")
+    ON("SÃ­")
 }
 
 enum class AspectRatioMode(val label: String, val ratio: Float) {
@@ -67,13 +138,13 @@ enum class LensChoice(val label: String, val displayZoom: Float) {
 }
 
 enum class PhotographicStyle(val label: String, val description: String) {
-    STANDARD("Estándar", "Ciencia de color equilibrada estilo Apple."),
-    NEUTRAL("Neutro", "Neutraliza matices cálidos para tonos fieles."),
-    AMBER("Ámbar", "Acentúa los tonos ámbar cálidos."),
-    GOLD("Oro", "Acentúa los matices dorados en piel y luz."),
+    STANDARD("EstÃ¡ndar", "Ciencia de color equilibrada estilo Apple."),
+    NEUTRAL("Neutro", "Neutraliza matices cÃ¡lidos para tonos fieles."),
+    AMBER("Ãmbar", "AcentÃºa los tonos Ã¡mbar cÃ¡lidos."),
+    GOLD("Oro", "AcentÃºa los matices dorados en piel y luz."),
     ROSE_GOLD("Oro Rosa", "Aporta calidez suave con matiz rosado."),
     BRIGHT("Luminoso", "Levanta sombras y aporta claridad vibrante."),
-    DRAMATIC("Dramático", "Contraste profundo y sombras intensas."),
+    DRAMATIC("DramÃ¡tico", "Contraste profundo y sombras intensas."),
     STARK_BW("B&N Intenso", "Blanco y negro de alto contraste.")
 }
 
@@ -148,6 +219,20 @@ data class CameraUiState(
     val stylePalette: Float = 0.75f,
     val portraitFStop: Float = 2.8f,
     val portraitLighting: PortraitLighting = PortraitLighting.NATURAL,
+    // Cinematic Mode Pro State
+    val cineResolution: CinematicResolution = CinematicResolution.UHD_4K,
+    val cineFps: CinematicFps = CinematicFps.FPS_24,
+    val cineFStop: Float = 2.8f,
+    val cineShutter: ShutterPreset = ShutterPreset.AUTO,
+    val cineWhiteBalance: WhiteBalancePreset = WhiteBalancePreset.AUTO,
+    val cineLogEnabled: Boolean = false,
+    val cinePreviewLut: Boolean = true,
+    val cineFocusTarget: FocusTargetType = FocusTargetType.SUBJECT,
+    val cineTrackingLocked: Boolean = false,
+    val cineLockedFaceId: Int? = null,
+    val cineFocusX: Float = 0.5f,
+    val cineFocusY: Float = 0.45f,
+    // Capture status
     val isRecording: Boolean = false,
     val recordingSeconds: Int = 0,
     val isCapturingPano: Boolean = false,
@@ -167,10 +252,14 @@ data class GalleryItem(
     val height: Int,
     val durationMs: Long
 ) {
+    val isCinematic: Boolean
+        get() = isVideo && displayName.contains("CINE", ignoreCase = true)
+
     val badge: String
         get() = when {
             displayName.endsWith(".dng", ignoreCase = true) -> "RAW"
             displayName.endsWith(".heic", ignoreCase = true) -> "HEIF"
+            isCinematic -> "CINE"
             displayName.contains("SLOMO", ignoreCase = true) -> "SLO-MO"
             displayName.contains("TIMELAPSE", ignoreCase = true) -> "LAPSE"
             displayName.contains("PANO", ignoreCase = true) -> "PANO"
