@@ -771,7 +771,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                 }
 
                 // OVERLAYS
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showFormatTray,
                     enter = fadeIn(),
                     exit = fadeOut(),
@@ -848,7 +848,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     }
                 }
 
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showQuickMenu,
                     enter = fadeIn(),
                     exit = fadeOut(),
@@ -912,7 +912,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     }
                 }
 
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showStylesTray,
                     enter = fadeIn(),
                     exit = fadeOut(),
@@ -956,7 +956,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        AnimatedVisibility(visible = showZoomWheel) {
+                        androidx.compose.animation.AnimatedVisibility(visible = showZoomWheel) {
                             SemicircularZoomWheel(
                                 zoom = uiState.zoomDisplay,
                                 minZoom = if (uiState.activeLens == LensChoice.ULTRA_WIDE) 0.5f else 1.0f,
