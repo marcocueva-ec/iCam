@@ -21,8 +21,6 @@ class SettingsRepository(context: Context) {
             smartHdrEnabled = prefs.getBoolean("smartHdrEnabled", true),
             livePhotosEnabled = prefs.getBoolean("livePhotosEnabled", false),
             nightModeAuto = prefs.getBoolean("nightModeAuto", true),
-            autoPortraitInPhoto = prefs.getBoolean("autoPortraitInPhoto", true),
-            liveCinematicBlur = prefs.getBoolean("liveCinematicBlur", true),
             fusion28mmEnabled = prefs.getBoolean("fusion28mmEnabled", true),
             fusion35mmEnabled = prefs.getBoolean("fusion35mmEnabled", true),
             defaultFusionFocal = enumOrDefault(prefs.getString("defaultFusionFocal", null), FusionFocal.MM_24),
@@ -64,8 +62,6 @@ class SettingsRepository(context: Context) {
             .putBoolean("smartHdrEnabled", s.smartHdrEnabled)
             .putBoolean("livePhotosEnabled", s.livePhotosEnabled)
             .putBoolean("nightModeAuto", s.nightModeAuto)
-            .putBoolean("autoPortraitInPhoto", s.autoPortraitInPhoto)
-            .putBoolean("liveCinematicBlur", s.liveCinematicBlur)
             .putBoolean("fusion28mmEnabled", s.fusion28mmEnabled)
             .putBoolean("fusion35mmEnabled", s.fusion35mmEnabled)
             .putString("defaultFusionFocal", s.defaultFusionFocal.name)

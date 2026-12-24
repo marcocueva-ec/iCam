@@ -65,50 +65,30 @@ enum class FocusTargetType {
     POINT
 }
 
-data class TrackedFace(
-    val trackingId: Int,
-    val left: Float,
-    val top: Float,
-    val right: Float,
-    val bottom: Float,
-    val isPrimaryFocus: Boolean = false,
-    val isLocked: Boolean = false
+data class TrackedTargetBox(
+    val centerX: Float,
+    val centerY: Float,
+    val halfW: Float,
+    val halfH: Float,
+    val isLost: Boolean = false
 ) {
-    val centerX: Float get() = (left + right) * 0.5f
-    val centerY: Float get() = (top + bottom) * 0.5f
+    val left: Float get() = (centerX - halfW).coerceIn(0.02f, 0.98f)
+    val top: Float get() = (centerY - halfH).coerceIn(0.02f, 0.98f)
+    val right: Float get() = (centerX + halfW).coerceIn(0.02f, 0.98f)
+    val bottom: Float get() = (centerY + halfH).coerceIn(0.02f, 0.98f)
 }
-
-data class CinematicFocusKeyframe(
-    val timeMs: Long,
-    val targetType: FocusTargetType,
-    val focusX: Float,
-    val focusY: Float,
-    val faceId: Int? = null,
-    val isLocked: Boolean = false,
-    val isUserCreated: Boolean = true
-)
-
-data class CinematicClipMetadata(
-    val clipName: String,
-    val cinematicEnabled: Boolean = true,
-    val fStop: Float = 4.0f,
-    val fps: Int = 24,
-    val isLog: Boolean = false,
-    val durationMs: Long = 0L,
-    val keyframes: List<CinematicFocusKeyframe> = emptyList()
-)
 
 data class PhotoEditParams(
     val style: PhotographicStyle = PhotographicStyle.STANDARD,
     val styleTone: Float = 0f,
     val styleColor: Float = 0f,
     val stylePalette: Float = 0.75f,
-    val exposure: Float = 0f,       // -1.0 .. +1.0
-    val contrast: Float = 0f,       // -1.0 .. +1.0
-    val shadows: Float = 0f,        // -1.0 .. +1.0
-    val highlights: Float = 0f,     // -1.0 .. +1.0
-    val warmth: Float = 0f,         // -1.0 .. +1.0
-    val saturation: Float = 0f,     // -1.0 .. +1.0
+    val exposure: Float = 0f,
+    val contrast: Float = 0f,
+    val shadows: Float = 0f,
+    val highlights: Float = 0f,
+    val warmth: Float = 0f,
+    val saturation: Float = 0f,
     val portraitEnabled: Boolean = false,
     val portraitFStop: Float = 2.8f,
     val portraitLighting: PortraitLighting = PortraitLighting.NATURAL,
@@ -133,8 +113,7 @@ enum class CameraMode(val label: String) {
     VIDEO("VIDEO"),
     CINEMATIC("CINE"),
     PHOTO("FOTO"),
-    PORTRAIT("RETRATO"),
-    PANO("PANOR\u00C1MICA")
+    PORTRAIT("RETRATO")
 }
 
 enum class FlashMode(val label: String) {
@@ -196,8 +175,6 @@ data class ICamSettings(
     val smartHdrEnabled: Boolean = true,
     val livePhotosEnabled: Boolean = false,
     val nightModeAuto: Boolean = true,
-    val autoPortraitInPhoto: Boolean = true,
-    val liveCinematicBlur: Boolean = true,
     // Fusion Camera (24mm / 28mm / 35mm)
     val fusion28mmEnabled: Boolean = true,
     val fusion35mmEnabled: Boolean = true,
@@ -249,37 +226,30 @@ data class CameraUiState(
     val stylePalette: Float = 0.75f,
     val portraitFStop: Float = 2.8f,
     val portraitLighting: PortraitLighting = PortraitLighting.NATURAL,
-    // Computational Photo Modes (Night, Live Photo, Auto Portrait, Retina Flash)
+    // Computational Photo Modes (Night, Live Photo, Retina Flash)
     val nightMode: NightModeSetting = NightModeSetting.AUTO,
     val isLowLightDetected: Boolean = false,
     val isCapturingNight: Boolean = false,
     val nightCountdownSec: Int = 0,
     val livePhotoActive: Boolean = false,
-    val autoPortraitDetected: Boolean = false,
-    val autoPortraitActive: Boolean = false,
     val showRetinaFlash: Boolean = false,
-    // Cinematic Mode Pro State
+    // Manual Tracking Lock State (OFF by default, ZERO automatic tracking)
+    val isTrackingModeArmed: Boolean = false,
+    val trackedTarget: TrackedTargetBox? = null,
+    // Cine Pro Video Controls (Pure Optical Focus, NO fake blur)
     val cineResolution: CinematicResolution = CinematicResolution.UHD_4K,
     val cineFps: CinematicFps = CinematicFps.FPS_24,
-    val cineFStop: Float = 4.0f,
     val cineShutter: ShutterPreset = ShutterPreset.AUTO,
     val cineWhiteBalance: WhiteBalancePreset = WhiteBalancePreset.AUTO,
     val cineLogEnabled: Boolean = false,
     val cinePreviewLut: Boolean = true,
-    val cineFocusTarget: FocusTargetType = FocusTargetType.SUBJECT,
-    val cineTrackingLocked: Boolean = false,
-    val cineLockedFaceId: Int? = null,
-    val cineFocusX: Float = 0.5f,
-    val cineFocusY: Float = 0.45f,
-    // Video / QuickTake / Burst / Pano
+    // Video / QuickTake / Burst
     val isRecording: Boolean = false,
     val isVideoPaused: Boolean = false,
     val isQuickTakeActive: Boolean = false,
     val isQuickTakeLocked: Boolean = false,
     val burstCount: Int = 0,
     val recordingSeconds: Int = 0,
-    val isCapturingPano: Boolean = false,
-    val panoProgress: Float = 0f,
     val isProcessing: Boolean = false,
     val statusToast: String? = null
 )
@@ -295,19 +265,15 @@ data class GalleryItem(
     val height: Int,
     val durationMs: Long
 ) {
-    val isCinematic: Boolean
-        get() = isVideo && displayName.contains("CINE", ignoreCase = true)
-
     val badge: String
         get() = when {
             displayName.endsWith(".dng", ignoreCase = true) -> "RAW"
             displayName.endsWith(".heic", ignoreCase = true) -> "HEIF"
-            isCinematic -> "CINE"
+            displayName.contains("CINE", ignoreCase = true) -> "CINE"
             displayName.contains("NIGHT", ignoreCase = true) -> "NOCHE"
             displayName.contains("HDR", ignoreCase = true) -> "HDR"
             displayName.contains("SLOMO", ignoreCase = true) -> "SLO-MO"
             displayName.contains("TIMELAPSE", ignoreCase = true) -> "LAPSE"
-            displayName.contains("PANO", ignoreCase = true) -> "PANO"
             displayName.contains("PORTRAIT", ignoreCase = true) -> "RETRATO"
             isVideo && width >= 3800 -> "4K"
             isVideo -> "VIDEO"

@@ -45,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.icam.app.camera.GalleryItem
-import com.icam.app.data.CinematicMetadataStore
 import com.icam.app.data.LivePhotoStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -65,7 +64,6 @@ fun GalleryScreen(onClose: () -> Unit) {
 
     var items by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
     var selectedItem by remember { mutableStateOf<GalleryItem?>(null) }
-    var editingCineItem by remember { mutableStateOf<GalleryItem?>(null) }
     var editingPhotoItem by remember { mutableStateOf<GalleryItem?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
 
@@ -73,10 +71,7 @@ fun GalleryScreen(onClose: () -> Unit) {
         ActivityResultContracts.StartIntentSenderForResult()
     ) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
-            selectedItem?.let {
-                CinematicMetadataStore.delete(context, it.displayName)
-                LivePhotoStore.delete(context, it.displayName)
-            }
+            selectedItem?.let { LivePhotoStore.delete(context, it.displayName) }
             selectedItem = null
             refreshKey++
         }
@@ -93,7 +88,6 @@ fun GalleryScreen(onClose: () -> Unit) {
                 deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
             } else {
                 context.contentResolver.delete(item.uri, null, null)
-                CinematicMetadataStore.delete(context, item.displayName)
                 LivePhotoStore.delete(context, item.displayName)
                 selectedItem = null
                 refreshKey++
@@ -102,7 +96,6 @@ fun GalleryScreen(onClose: () -> Unit) {
             scope.launch(Dispatchers.IO) {
                 try {
                     context.contentResolver.delete(item.uri, null, null)
-                    CinematicMetadataStore.delete(context, item.displayName)
                     LivePhotoStore.delete(context, item.displayName)
                     withContext(Dispatchers.Main) {
                         selectedItem = null
@@ -120,17 +113,6 @@ fun GalleryScreen(onClose: () -> Unit) {
             .systemBarsPadding()
     ) {
         when {
-            editingCineItem != null -> {
-                CinematicEditorScreen(
-                    item = editingCineItem!!,
-                    onCancel = { editingCineItem = null },
-                    onExported = { _, _ ->
-                        editingCineItem = null
-                        selectedItem = null
-                        refreshKey++
-                    }
-                )
-            }
             editingPhotoItem != null -> {
                 PhotoEditorScreen(
                     item = editingPhotoItem!!,
@@ -195,7 +177,6 @@ fun GalleryScreen(onClose: () -> Unit) {
                 GalleryDetailViewer(
                     item = selectedItem!!,
                     onBack = { selectedItem = null },
-                    onEditCinematic = { editingCineItem = selectedItem },
                     onEditPhoto = { editingPhotoItem = selectedItem },
                     onDelete = { deleteMedia(selectedItem!!) }
                 )
@@ -273,7 +254,6 @@ private fun GalleryGridTile(item: GalleryItem, onClick: () -> Unit) {
 private fun GalleryDetailViewer(
     item: GalleryItem,
     onBack: () -> Unit,
-    onEditCinematic: () -> Unit,
     onEditPhoto: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -289,7 +269,6 @@ private fun GalleryDetailViewer(
     var isPlaying by remember(item.uri) { mutableStateOf(true) }
     var videoViewRef by remember(item.uri) { mutableStateOf<VideoView?>(null) }
 
-    // Live Photo state
     val hasLive = remember(item.uri) { !item.isVideo && LivePhotoStore.hasLivePhoto(context, item.displayName) }
     var isPlayingLive by remember(item.uri) { mutableStateOf(false) }
     var liveFrameBmp by remember(item.uri) { mutableStateOf<Bitmap?>(null) }
@@ -375,7 +354,6 @@ private fun GalleryDetailViewer(
             }
         }
 
-        // Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -405,19 +383,14 @@ private fun GalleryDetailViewer(
             if (item.isVideo) {
                 Box(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (item.isCinematic) GalYellow else GalGlass)
-                        .border(0.7.dp, if (item.isCinematic) GalYellow else Color(0x44FFFFFF), CircleShape)
-                        .clickable {
-                            videoViewRef?.pause()
-                            onEditCinematic()
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (item.badge == "CINE") GalYellow else GalGlass)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (item.isCinematic) "Editar CINE" else "Cine \u0192",
-                        color = if (item.isCinematic) Color.Black else GalYellow,
-                        fontSize = 11.sp,
+                        text = item.badge,
+                        color = if (item.badge == "CINE") Color.Black else Color.White,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -447,7 +420,6 @@ private fun GalleryDetailViewer(
             }
         }
 
-        // LIVE Photo Play Pill (top-left below header)
         if (hasLive) {
             Row(
                 modifier = Modifier
@@ -476,7 +448,6 @@ private fun GalleryDetailViewer(
             }
         }
 
-        // Video Playback & Slow-Mo Speedometer (100% / 50% / 30% / 25%)
         if (item.isVideo) {
             Row(
                 modifier = Modifier

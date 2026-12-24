@@ -541,22 +541,6 @@ object ImageProcessor {
         )
     }
 
-    fun stitchAndSavePanorama(
-        context: Context,
-        slices: List<Bitmap>,
-        style: PhotographicStyle,
-        styleTone: Float,
-        styleColor: Float,
-        stylePalette: Float
-    ): Triple<Uri, String, String>? {
-        val pano = PanoramaStitcher.stitch(slices) ?: return null
-        val styled = applyStyleToBitmap(pano, style, styleTone, styleColor, stylePalette)
-        pano.recycle()
-        val saved = saveBitmapToGallery(context, styled, preferHeif = false, prefix = "ICAM_PANO")
-        styled.recycle()
-        return saved
-    }
-
     fun retimeVideoToSlowMotion(inputFile: File, outputFile: File): Boolean {
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
@@ -672,7 +656,6 @@ object ImageProcessor {
             prefix.contains("NIGHT") -> "Modo Noche guardado"
             prefix.contains("HDR") -> "Smart HDR guardado"
             prefix.contains("PORTRAIT") -> "Retrato guardado"
-            prefix.contains("PANO") -> "Panor\u00E1mica guardada"
             prefix.contains("EDIT") -> "Edici\u00F3n guardada"
             else -> "Foto guardada"
         }

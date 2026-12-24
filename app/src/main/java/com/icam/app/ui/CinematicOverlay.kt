@@ -10,11 +10,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -29,39 +28,38 @@ import androidx.compose.ui.unit.sp
 import com.icam.app.camera.*
 
 private val CineYellow = Color(0xFFFFD60A)
+private val CineOrange = Color(0xFFFF9F0A)
 private val CineGlassBg = Color(0xCC141416)
 private val CineGlassBorder = Color(0x44FFFFFF)
 
+/**
+ * User-initiated Manual Tracking Lock Overlay.
+ * Draws crisp yellow tracking corners ONLY when the user explicitly locks onto a target.
+ */
 @Composable
-fun CinematicFaceTrackingOverlay(
-    faces: List<TrackedFace>,
-    focusTarget: FocusTargetType,
-    focusX: Float,
-    focusY: Float,
-    isTrackingLocked: Boolean,
+fun ManualTrackingOverlay(
+    target: TrackedTargetBox?,
+    isArmed: Boolean,
+    onReleaseLock: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize()) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
+        if (target != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val l = target.left * w
+                val t = target.top * h
+                val r = target.right * w
+                val b = target.bottom * h
+                val boxW = (r - l).coerceAtLeast(52.dp.toPx())
+                val boxH = (b - t).coerceAtLeast(52.dp.toPx())
+                val cornerLen = (minOf(boxW, boxH) * 0.28f).coerceIn(12.dp.toPx(), 24.dp.toPx())
 
-            faces.forEach { face ->
-                val l = face.left * w
-                val t = face.top * h
-                val r = face.right * w
-                val b = face.bottom * h
-                val boxW = (r - l).coerceAtLeast(36.dp.toPx())
-                val boxH = (b - t).coerceAtLeast(36.dp.toPx())
-                val cornerLen = (minOf(boxW, boxH) * 0.26f).coerceIn(10.dp.toPx(), 24.dp.toPx())
+                val color = if (target.isLost) CineOrange else CineYellow
+                val stroke = 2.6.dp.toPx()
 
-                val color = if (face.isPrimaryFocus) CineYellow else Color(0xCCFFFFFF)
-                val stroke = if (face.isPrimaryFocus) {
-                    if (face.isLocked) 3.dp.toPx() else 2.2.dp.toPx()
-                } else {
-                    1.4.dp.toPx()
-                }
-
+                // Outer tracking corner brackets
                 drawLine(color, Offset(l, t), Offset(l + cornerLen, t), stroke, StrokeCap.Round)
                 drawLine(color, Offset(l, t), Offset(l, t + cornerLen), stroke, StrokeCap.Round)
                 drawLine(color, Offset(r, t), Offset(r - cornerLen, t), stroke, StrokeCap.Round)
@@ -71,67 +69,56 @@ fun CinematicFaceTrackingOverlay(
                 drawLine(color, Offset(r, b), Offset(r - cornerLen, b), stroke, StrokeCap.Round)
                 drawLine(color, Offset(r, b), Offset(r, b - cornerLen), stroke, StrokeCap.Round)
 
-                if (face.isLocked) {
-                    val pad = 5.dp.toPx()
-                    val innerLen = cornerLen * 0.55f
-                    drawLine(CineYellow, Offset(l + pad, t + pad), Offset(l + pad + innerLen, t + pad), 1.4.dp.toPx())
-                    drawLine(CineYellow, Offset(r - pad, t + pad), Offset(r - pad - innerLen, t + pad), 1.4.dp.toPx())
-                    drawLine(CineYellow, Offset(l + pad, b - pad), Offset(l + pad + innerLen, b - pad), 1.4.dp.toPx())
-                    drawLine(CineYellow, Offset(r - pad, b - pad), Offset(r - pad - innerLen, b - pad), 1.4.dp.toPx())
-                }
-            }
-
-            if (focusTarget == FocusTargetType.BACKGROUND || focusTarget == FocusTargetType.POINT || faces.isEmpty()) {
-                val cx = focusX.coerceIn(0.08f, 0.92f) * w
-                val cy = focusY.coerceIn(0.08f, 0.92f) * h
-                val half = 34.dp.toPx()
-                val l = cx - half
-                val t = cy - half
-                val r = cx + half
-                val b = cy + half
-                val corner = 14.dp.toPx()
-                val stroke = if (isTrackingLocked) 2.6.dp.toPx() else 1.8.dp.toPx()
-
-                drawLine(CineYellow, Offset(l, t), Offset(l + corner, t), stroke, StrokeCap.Round)
-                drawLine(CineYellow, Offset(l, t), Offset(l, t + corner), stroke, StrokeCap.Round)
-                drawLine(CineYellow, Offset(r, t), Offset(r - corner, t), stroke, StrokeCap.Round)
-                drawLine(CineYellow, Offset(r, t), Offset(r, t + corner), stroke, StrokeCap.Round)
-                drawLine(CineYellow, Offset(l, b), Offset(l + corner, b), stroke, StrokeCap.Round)
-                drawLine(CineYellow, Offset(l, b), Offset(l, b - corner), stroke, StrokeCap.Round)
-                drawLine(CineYellow, Offset(r, b), Offset(r - corner, b), stroke, StrokeCap.Round)
-                drawLine(CineYellow, Offset(r, b), Offset(r, b - corner), stroke, StrokeCap.Round)
+                // Center lock crosshair dot
+                val cx = (l + r) * 0.5f
+                val cy = (t + b) * 0.5f
+                val arm = 5.dp.toPx()
+                drawLine(color, Offset(cx - arm, cy), Offset(cx + arm, cy), 1.4.dp.toPx(), StrokeCap.Round)
+                drawLine(color, Offset(cx, cy - arm), Offset(cx, cy + arm), 1.4.dp.toPx(), StrokeCap.Round)
             }
         }
 
-        val badgeText = when {
-            isTrackingLocked && focusTarget == FocusTargetType.SUBJECT -> "SEGUIMIENTO BLOQUEADO"
-            isTrackingLocked -> "FOCO BLOQUEADO"
-            focusTarget == FocusTargetType.BACKGROUND -> "FOCO EN FONDO"
-            faces.any { it.isPrimaryFocus } -> "SIGUIENDO SUJETO"
+        val pillText = when {
+            target != null && target.isLost -> "REENFOCANDO OBJETIVO"
+            target != null -> "TRACKING LOCK"
+            isArmed -> "TOCA UN OBJETO PARA SEGUIR"
             else -> null
         }
 
-        if (badgeText != null) {
+        if (pillText != null) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 10.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (isTrackingLocked) CineYellow else Color(0xAA000000))
-                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                    .clip(CircleShape)
+                    .background(if (target != null) CineYellow else Color(0xCC000000))
+                    .border(0.8.dp, CineYellow, CircleShape)
+                    .clickable { onReleaseLock() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                if (isTrackingLocked) {
-                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color.Black, modifier = Modifier.size(11.dp))
-                }
+                Icon(
+                    imageVector = Icons.Rounded.GpsFixed,
+                    contentDescription = null,
+                    tint = if (target != null) Color.Black else CineYellow,
+                    modifier = Modifier.size(12.dp)
+                )
                 Text(
-                    text = badgeText,
-                    color = if (isTrackingLocked) Color.Black else CineYellow,
+                    text = pillText,
+                    color = if (target != null) Color.Black else CineYellow,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp
+                    letterSpacing = 0.5.sp
                 )
+                if (target != null) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Soltar",
+                        tint = Color.Black,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
             }
         }
     }
@@ -139,7 +126,6 @@ fun CinematicFaceTrackingOverlay(
 
 @Composable
 fun CinematicQuickBar(
-    fStop: Float,
     shutter: ShutterPreset,
     whiteBalance: WhiteBalancePreset,
     logEnabled: Boolean,
@@ -164,10 +150,8 @@ fun CinematicQuickBar(
             tint = if (proTrayOpen) CineYellow else Color.White,
             modifier = Modifier.size(15.dp)
         )
-        Text(text = "\u0192/${"%.1f".format(fStop)}", color = CineYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        Text("\u00B7", color = Color(0x66FFFFFF), fontSize = 11.sp)
         Text(
-            text = if (shutter == ShutterPreset.AUTO) "S: Auto" else shutter.label,
+            text = if (shutter == ShutterPreset.AUTO) "Shutter: Auto" else shutter.label,
             color = if (shutter != ShutterPreset.AUTO) CineYellow else Color.White,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold
@@ -193,13 +177,11 @@ fun CinematicQuickBar(
 
 @Composable
 fun CinematicProControlTray(
-    fStop: Float,
     shutter: ShutterPreset,
     whiteBalance: WhiteBalancePreset,
     logEnabled: Boolean,
     previewLut: Boolean,
     isRecording: Boolean,
-    onFStopChange: (Float) -> Unit,
     onShutterSelect: (ShutterPreset) -> Unit,
     onWhiteBalanceSelect: (WhiteBalancePreset) -> Unit,
     onToggleLog: (Boolean) -> Unit,
@@ -216,28 +198,6 @@ fun CinematicProControlTray(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Column(modifier = Modifier.width(62.dp)) {
-                Text("PROF.", color = Color(0x99FFFFFF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Text("\u0192/${"%.1f".format(fStop)}", color = CineYellow, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            }
-            Slider(
-                value = fStop,
-                onValueChange = onFStopChange,
-                valueRange = 2.0f..16.0f,
-                modifier = Modifier.weight(1f).height(26.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = CineYellow,
-                    activeTrackColor = CineYellow,
-                    inactiveTrackColor = Color(0x44FFFFFF)
-                )
-            )
-        }
-
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("OBTURACI\u00D3N (SHUTTER)", color = Color(0x99FFFFFF), fontSize = 9.sp, fontWeight = FontWeight.Bold)
             Row(

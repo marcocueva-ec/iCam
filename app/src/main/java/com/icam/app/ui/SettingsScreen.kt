@@ -73,10 +73,9 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // 1. GRABAR VIDEO Y MODO CINE
             SettingsSection(
-                "GRABAR VIDEO Y MODO CINE",
-                "4K a 30 fps ofrece fluidez diaria y 4K a 24 fps aporta desenfoque de movimiento cinematogr\u00E1fico. El blur en vivo previsualiza la profundidad de campo en Modo Cine."
+                "GRABAR VIDEO",
+                "4K a 30 fps ofrece fluidez diaria y 4K a 24 fps aporta desenfoque de movimiento cinematogr\u00E1fico natural."
             ) {
                 VideoQuality.entries.forEachIndexed { idx, q ->
                     RadioRow(
@@ -90,10 +89,6 @@ fun SettingsScreen(
                         onClick = { onUpdate(settings.copy(videoQuality = q)) }
                     )
                     if (idx < VideoQuality.entries.lastIndex) RowDivider()
-                }
-                RowDivider()
-                ToggleRow("Desenfoque en vivo (Modo Cine)", settings.liveCinematicBlur) {
-                    onUpdate(settings.copy(liveCinematicBlur = it))
                 }
                 RowDivider()
                 ToggleRow("Estabilizaci\u00F3n mejorada", settings.enhancedStabilization) {
@@ -117,7 +112,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. GRABAR SONIDO
             SettingsSection("GRABAR SONIDO") {
                 AudioRecordMode.entries.forEachIndexed { idx, mode ->
                     RadioRow(mode.label, settings.audioMode == mode) {
@@ -127,10 +121,9 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. FOTOGRAFIA COMPUTACIONAL (SMART HDR, NOCHE, LIVE, RETRATO AUTO)
             SettingsSection(
                 "FOTOGRAF\u00CDA INTELIGENTE",
-                "Smart HDR fusiona 3 exposiciones para proteger cielos y levantar sombras. Retrato autom\u00E1tico muestra el bot\u00F3n \u0192 cuando detecta personas en modo Foto."
+                "Smart HDR fusiona 3 exposiciones para proteger cielos y levantar sombras. El bot\u00F3n de mira activa Tracking Lock manual sobre el objeto que toques."
             ) {
                 ToggleRow("Smart HDR (fusi\u00F3n 3 exposiciones)", settings.smartHdrEnabled) {
                     onUpdate(settings.copy(smartHdrEnabled = it))
@@ -143,13 +136,8 @@ fun SettingsScreen(
                 ToggleRow("Live Photos", settings.livePhotosEnabled) {
                     onUpdate(settings.copy(livePhotosEnabled = it))
                 }
-                RowDivider()
-                ToggleRow("Retrato autom\u00E1tico en modo Foto", settings.autoPortraitInPhoto) {
-                    onUpdate(settings.copy(autoPortraitInPhoto = it))
-                }
             }
 
-            // 4. FORMATOS Y PRORAW
             SettingsSection(
                 "FORMATOS",
                 "Alta eficiencia guarda en HEIF. El control de ProRAW permite disparar en DNG crudo de sensor completo sin postprocesado."
@@ -175,7 +163,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. CAMARA FUSION
             SettingsSection(
                 "C\u00C1MARA FUSI\u00D3N",
                 "Toca el bot\u00F3n 1x para alternar entre los lentes virtuales del sensor principal (24 mm, 28 mm y 35 mm)."
@@ -196,7 +183,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. CONSERVAR CONFIGURACION
             SettingsSection("CONSERVAR CONFIGURACI\u00D3N") {
                 ToggleRow("Modo de c\u00E1mara", settings.preserveCameraMode) {
                     onUpdate(settings.copy(preserveCameraMode = it))
@@ -215,7 +201,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. COMPOSICION Y LENTE
             SettingsSection(
                 "COMPOSICI\u00D3N Y LENTE",
                 "Desactivar 'Voltear c\u00E1mara frontal' evita que los textos salgan invertidos en selfies. Mant\u00E9n pulsado el bot\u00F3n de 6 puntos para abrir estos ajustes al instante."
@@ -245,7 +230,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 8. INDICADORES
             SettingsSection("INDICADORES") {
                 ToggleRow("Indicador de Flash", settings.showFlashIndicator) {
                     onUpdate(settings.copy(showFlashIndicator = it))
