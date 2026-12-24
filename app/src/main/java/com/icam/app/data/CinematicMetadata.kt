@@ -90,7 +90,7 @@ object CinematicMetadataStore {
             return CinematicClipMetadata(
                 clipName = clipName,
                 cinematicEnabled = true,
-                fStop = 2.8f,
+                fStop = 4.0f,
                 fps = 24,
                 isLog = false,
                 durationMs = fallbackDurationMs,
@@ -131,7 +131,7 @@ object CinematicMetadataStore {
             CinematicClipMetadata(
                 clipName = json.optString("clipName", clipName),
                 cinematicEnabled = json.optBoolean("cinematicEnabled", true),
-                fStop = json.optDouble("fStop", 2.8).toFloat(),
+                fStop = json.optDouble("fStop", 4.0).toFloat(),
                 fps = json.optInt("fps", 24),
                 isLog = json.optBoolean("isLog", false),
                 durationMs = json.optLong("durationMs", fallbackDurationMs),

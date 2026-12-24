@@ -104,7 +104,7 @@ class Camera2Engine(
 
     private var cineResolution: CinematicResolution = CinematicResolution.UHD_4K
     private var cineFps: CinematicFps = CinematicFps.FPS_24
-    private var cineFStop: Float = 2.8f
+    private var cineFStop: Float = 4.0f
     private var cineShutter: ShutterPreset = ShutterPreset.AUTO
     private var cineWhiteBalance: WhiteBalancePreset = WhiteBalancePreset.AUTO
     private var cineLogEnabled: Boolean = false

@@ -30,10 +30,11 @@ object OpticalBokehEngine {
         uniform float uMode;
         uniform float2 uFocusPoint;
         uniform float uHasSubject;
+        uniform float uMaxMix;
 
         half4 main(float2 fragCoord) {
             float4 centerCol = content.eval(fragCoord);
-            if (uPassRadius <= 0.45) {
+            if (uPassRadius <= 0.30) {
                 return half4(centerCol);
             }
 
@@ -43,26 +44,25 @@ object OpticalBokehEngine {
 
             float coc = 0.0;
             if (uHasSubject > 0.5 && uMode < 1.5) {
-                float bgDepthGrad = mix(0.68, 1.0, smoothstep(1.0, 0.16, uv.y));
+                float bgDepthGrad = mix(0.60, 1.0, smoothstep(1.0, 0.14, uv.y));
                 if (uMode < 0.5) {
-                    coc = (1.0 - smoothstep(0.38, 0.66, mCenter)) * bgDepthGrad;
+                    coc = (1.0 - smoothstep(0.30, 0.72, mCenter)) * bgDepthGrad;
                 } else {
-                    coc = smoothstep(0.34, 0.64, mCenter) * 0.88;
+                    coc = smoothstep(0.30, 0.70, mCenter) * 0.82;
                 }
             } else {
-                // Smart foreground object/hand protection using spatial distance + color similarity to focus point
                 float aspect = uViewSize.y * invView.x;
                 float2 d = (uv - uFocusPoint) * float2(1.0, aspect);
                 float dist = length(d);
-                float baseCoc = smoothstep(0.14, 0.44, dist);
+                float baseCoc = smoothstep(0.20, 0.64, dist);
                 float3 focusRgb = content.eval(uFocusPoint * uViewSize).rgb;
                 float3 diffRgb = centerCol.rgb - focusRgb;
                 float colorSim = exp(-dot(diffRgb, diffRgb) * 12.0);
-                float midZone = 1.0 - smoothstep(0.28, 0.56, dist);
-                coc = clamp(baseCoc * (1.0 - 0.72 * colorSim * midZone), 0.0, 1.0);
+                float midZone = 1.0 - smoothstep(0.30, 0.62, dist);
+                coc = clamp(baseCoc * (1.0 - 0.75 * colorSim * midZone), 0.0, 1.0);
             }
 
-            if (coc < 0.025) {
+            if (coc < 0.03) {
                 return half4(centerCol);
             }
 
@@ -79,16 +79,16 @@ object OpticalBokehEngine {
                 float sampleW = 1.0;
                 if (uHasSubject > 0.5 && uMode < 0.5) {
                     float sMask = depthMap.eval((sCoord * invView) * uMaskSize).r;
-                    sampleW = 1.0 - smoothstep(0.35, 0.60, sMask);
+                    sampleW = 1.0 - smoothstep(0.32, 0.62, sMask);
                 }
 
                 float normDist = abs(fi) / 7.5;
-                float kernelW = 1.0 - 0.25 * normDist * normDist;
+                float kernelW = 1.0 - 0.30 * normDist * normDist;
 
                 float3 sRgb = max(content.eval(sCoord).rgb, float3(0.0));
                 float3 sLin = sRgb * sRgb;
                 float lum = dot(sLin, float3(0.2126, 0.7152, 0.0722));
-                float fw = sampleW * kernelW * (1.0 + 0.65 * lum * lum);
+                float fw = sampleW * kernelW * (1.0 + 0.35 * lum * lum);
                 acc += sLin * fw;
                 totalW += fw;
             }
@@ -98,7 +98,7 @@ object OpticalBokehEngine {
             float3 outLin = (totalW > 0.002) ? (acc / totalW) : centerLin;
             float3 outRgb = sqrt(max(outLin, float3(0.0)));
 
-            float edgeBlend = smoothstep(0.025, 0.18, coc);
+            float edgeBlend = smoothstep(0.03, 0.34, coc) * uMaxMix;
             return half4(mix(centerCol.rgb, outRgb, edgeBlend), 1.0);
         }
     """
@@ -205,7 +205,8 @@ object OpticalBokehEngine {
             hasSubject: Boolean,
             focusTarget: FocusTargetType,
             focusX: Float,
-            focusY: Float
+            focusY: Float,
+            strengthScale: Float = 1.0f
         ) {
             if (view == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
             val styleEffect = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(styleMatrix))
@@ -226,7 +227,8 @@ object OpticalBokehEngine {
                     hasSubject = hasSubject && maskBitmap != null,
                     focusTarget = focusTarget,
                     focusX = focusX,
-                    focusY = focusY
+                    focusY = focusY,
+                    strengthScale = strengthScale
                 )
             } catch (_: Throwable) {
                 view.setRenderEffect(styleEffect)
@@ -242,14 +244,19 @@ object OpticalBokehEngine {
             hasSubject: Boolean,
             focusTarget: FocusTargetType,
             focusX: Float,
-            focusY: Float
+            focusY: Float,
+            strengthScale: Float
         ) {
             val s1 = pass1 ?: RuntimeShader(DIRECTIONAL_BOKEH_AGSL).also { pass1 = it }
             val s2 = pass2 ?: RuntimeShader(DIRECTIONAL_BOKEH_AGSL).also { pass2 = it }
             val s3 = pass3 ?: RuntimeShader(DIRECTIONAL_BOKEH_AGSL).also { pass3 = it }
 
-            val depthStrength = ((16f - fStop) / 14.6f).coerceIn(0f, 1f).pow(1.3f)
-            val passRadiusPx = (depthStrength * min(view.width, view.height) * 0.0135f).coerceIn(0f, 16f)
+            val isSubtleCine = strengthScale < 0.8f
+            val curveExp = if (isSubtleCine) 1.55f else 1.30f
+            val maxCap = if (isSubtleCine) 5.5f else 15.0f
+            val depthStrength = ((16f - fStop) / 14.6f).coerceIn(0f, 1f).pow(curveExp)
+            val passRadiusPx = (depthStrength * min(view.width, view.height) * 0.0125f * strengthScale).coerceIn(0f, maxCap)
+            val maxMix = if (isSubtleCine) 0.80f else 1.0f
 
             val modeFloat = when (focusTarget) {
                 FocusTargetType.SUBJECT -> 0f
@@ -274,6 +281,7 @@ object OpticalBokehEngine {
                 shader.setFloatUniform("uMode", modeFloat)
                 shader.setFloatUniform("uFocusPoint", fx, fy)
                 shader.setFloatUniform("uHasSubject", hasSubjF)
+                shader.setFloatUniform("uMaxMix", maxMix)
                 return RenderEffect.createRuntimeShaderEffect(shader, "content")
             }
 
@@ -287,12 +295,6 @@ object OpticalBokehEngine {
         }
     }
 
-    /**
-     * High-Precision Offline Apple-Style Optical Bokeh:
-     * - Person detected -> Guided-Filter person matte + Background Inpainting + 3-Pass Optical Bokeh
-     * - Hand / Object (no person) -> Color-similarity + Spatial Focus Matte refined with Guided Filter
-     *   so foreground hands/objects stay razor sharp while contrasting backgrounds melt smoothly!
-     */
     fun applyAppleOpticalBokeh(
         source: Bitmap,
         fStop: Float,
@@ -302,7 +304,8 @@ object OpticalBokehEngine {
         focusTarget: FocusTargetType = FocusTargetType.SUBJECT,
         focusX: Float = 0.5f,
         focusY: Float = 0.45f,
-        useStreamSegmenter: Boolean = false
+        useStreamSegmenter: Boolean = false,
+        strengthScale: Float = 1.0f
     ): Bitmap {
         if (fStop >= 15.8f) {
             return source.copy(Bitmap.Config.ARGB_8888, false)
@@ -310,10 +313,10 @@ object OpticalBokehEngine {
 
         val fullW = source.width
         val fullH = source.height
-        val depthStrength = ((16f - fStop) / 14.6f).coerceIn(0.04f, 1f).pow(1.22f)
+        val isSubtleCine = strengthScale < 0.8f
+        val depthStrength = ((16f - fStop) / 14.6f).coerceIn(0.02f, 1f).pow(if (isSubtleCine) 1.50f else 1.22f)
 
-        // Compact background blur resolution makes video export ~3x faster while foreground stays full-res crisp
-        val workMaxDim = if (useStreamSegmenter) 400 else 860
+        val workMaxDim = if (useStreamSegmenter) 440 else 860
         val workScale = min(1f, workMaxDim.toFloat() / max(fullW, fullH).toFloat())
         val workW = max(96, (fullW * workScale).roundToInt())
         val workH = max(96, (fullH * workScale).roundToInt())
@@ -358,7 +361,6 @@ object OpticalBokehEngine {
             }
         }
 
-        // If no person detected (e.g. close-up hand or product), build a color-guided foreground object matte
         val activeMask: FloatArray = if (hasSubject && refinedMask != null) {
             refinedMask
         } else {
@@ -368,7 +370,12 @@ object OpticalBokehEngine {
 
         if (workBmp !== source) workBmp.recycle()
 
-        val passRadius = (min(workW, workH) * 0.016f * depthStrength).coerceIn(1.5f, 14f)
+        val maxCap = if (isSubtleCine) 4.8f else 13.5f
+        val passRadius = (min(workW, workH) * 0.0145f * depthStrength * strengthScale).coerceIn(0f, maxCap)
+        if (passRadius < 0.25f) {
+            return source.copy(Bitmap.Config.ARGB_8888, false)
+        }
+
         val result = Bitmap.createBitmap(fullW, fullH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
         val fullRect = Rect(0, 0, fullW, fullH)
@@ -376,29 +383,35 @@ object OpticalBokehEngine {
 
         val bgBlurAmt = (1f - backgroundSharpness).coerceIn(0f, 1f)
         val fgBlurAmt = (1f - subjectSharpness).coerceIn(0f, 1f)
-        val maskBitmap = buildFeatheredMaskBitmap(activeMask, workW, workH)
+        val maskBitmap = buildFeatheredMaskBitmap(activeMask, workW, workH, gentleFeather = isSubtleCine)
 
-        // 1. Background Layer (inpainted behind subject/object -> ZERO HALO)
+        // 1. Background Layer (soft blend prevents abrupt jumps on subtle f-stops)
         if (lighting == PortraitLighting.STAGE && hasSubject) {
             canvas.drawColor(Color.BLACK)
         } else if (bgBlurAmt > 0.04f) {
+            val effBgRad = passRadius * bgBlurAmt
             val cleanBgPixels = inpaintBackgroundBehindSubject(
                 workPixels,
                 activeMask,
                 workW,
                 workH,
-                passes = if (useStreamSegmenter) 5 else 8
+                passes = if (useStreamSegmenter) 4 else 8
             )
             val bokehBg = render3PassOpticalBokeh(
                 srcPixels = cleanBgPixels,
                 w = workW,
                 h = workH,
-                passRadius = passRadius * bgBlurAmt,
+                passRadius = effBgRad,
                 useDepthGradient = hasSubject
             )
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            if (lighting == PortraitLighting.CONTOUR && hasSubject) {
-                bgPaint.colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setScale(0.66f, 0.66f, 0.70f, 1f) })
+            canvas.drawBitmap(source, 0f, 0f, filterPaint)
+            val subtleAlpha = ((effBgRad / 1.4f).coerceIn(0.25f, 1f) * (if (isSubtleCine) 0.84f else 1.0f) * 255f)
+                .roundToInt().coerceIn(0, 255)
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = subtleAlpha
+                if (lighting == PortraitLighting.CONTOUR && hasSubject) {
+                    colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setScale(0.66f, 0.66f, 0.70f, 1f) })
+                }
             }
             canvas.drawBitmap(bokehBg, null, fullRect, bgPaint)
             bokehBg.recycle()
@@ -406,7 +419,7 @@ object OpticalBokehEngine {
             canvas.drawBitmap(source, 0f, 0f, filterPaint)
         }
 
-        // 2. Foreground Subject / Hand / Object Layer (Full native resolution!)
+        // 2. Foreground Subject / Hand / Object Layer
         val layer = canvas.saveLayer(0f, 0f, fullW.toFloat(), fullH.toFloat(), null)
         val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         if (lighting == PortraitLighting.STUDIO && hasSubject) {
@@ -422,14 +435,20 @@ object OpticalBokehEngine {
             )
         }
         if (fgBlurAmt > 0.06f) {
+            val effFgRad = passRadius * fgBlurAmt * 0.82f
             val bokehFg = render3PassOpticalBokeh(
                 srcPixels = workPixels,
                 w = workW,
                 h = workH,
-                passRadius = passRadius * fgBlurAmt * 0.85f,
+                passRadius = effFgRad,
                 useDepthGradient = false
             )
-            canvas.drawBitmap(bokehFg, null, fullRect, fgPaint)
+            canvas.drawBitmap(source, 0f, 0f, fgPaint)
+            val fgBlend = Paint(fgPaint).apply {
+                alpha = ((effFgRad / 1.4f).coerceIn(0.25f, 1f) * (if (isSubtleCine) 0.84f else 1.0f) * 255f)
+                    .roundToInt().coerceIn(0, 255)
+            }
+            canvas.drawBitmap(bokehFg, null, fullRect, fgBlend)
             bokehFg.recycle()
         } else {
             canvas.drawBitmap(source, 0f, 0f, fgPaint)
@@ -444,10 +463,6 @@ object OpticalBokehEngine {
         return result
     }
 
-    /**
-     * Builds a smooth foreground matte for close-up hands or products when no face/body is detected:
-     * samples the color at (focusX, focusY) and keeps color-coherent foreground pixels sharp.
-     */
     private fun buildObjectFocusMatte(
         pixels: IntArray,
         w: Int,
@@ -493,8 +508,8 @@ object OpticalBokehEngine {
                 val db = (p and 0xFF) / 255f - refB
                 val colorSim = exp(-(dr * dr + dg * dg + db * db) * 14f)
 
-                val core = (1f - ((dist - 0.08f) / 0.14f).coerceIn(0f, 1f))
-                val reach = (1f - ((dist - 0.18f) / 0.36f).coerceIn(0f, 1f))
+                val core = (1f - ((dist - 0.12f) / 0.18f).coerceIn(0f, 1f))
+                val reach = (1f - ((dist - 0.22f) / 0.42f).coerceIn(0f, 1f))
                 out[row + x] = max(core, reach * colorSim).coerceIn(0f, 1f)
             }
         }
@@ -519,7 +534,7 @@ object OpticalBokehEngine {
             val g = srgbToLinear[(p ushr 8) and 0xFF]
             val b = srgbToLinear[p and 0xFF]
             val lum = 0.2126f * r + 0.7152f * g + 0.0722f * b
-            val boost = 1f + 0.55f * lum * lum * lum
+            val boost = 1f + 0.35f * lum * lum * lum
             rBuf[i] = r * boost
             gBuf[i] = g * boost
             bBuf[i] = b * boost
@@ -541,7 +556,7 @@ object OpticalBokehEngine {
             for (y in 0 until h) {
                 val depthMult = if (useDepthGradient) {
                     val t = ((1f - y.toFloat() / hm1.coerceAtLeast(1)) / 0.82f).coerceIn(0f, 1f)
-                    0.64f + 0.36f * (t * t * (3f - 2f * t))
+                    0.60f + 0.40f * (t * t * (3f - 2f * t))
                 } else 1f
                 val rad = max(1, (passRadius * depthMult).roundToInt())
                 val row = y * w
@@ -552,7 +567,7 @@ object OpticalBokehEngine {
                         val sx = (x + dx * k).roundToInt().coerceIn(0, wm1)
                         val sy = (y + dy * k).roundToInt().coerceIn(0, hm1)
                         val sIdx = sy * w + sx
-                        val kw = 1f - 0.20f * (abs(k).toFloat() / (rad + 0.5f))
+                        val kw = 1f - 0.25f * (abs(k).toFloat() / (rad + 0.5f))
                         rSum += rBuf[sIdx] * kw
                         gSum += gBuf[sIdx] * kw
                         bSum += bBuf[sIdx] * kw
@@ -576,10 +591,10 @@ object OpticalBokehEngine {
             for (x in 0 until w) {
                 val idx = row + x
                 val hash = ((x * 374761393 + y * 668265263) xor (x * y)) and 0xFF
-                val grain = ((hash / 255f) - 0.5f) * 0.005f
-                val rr = (rBuf[idx] / (1f + 0.22f * rBuf[idx]) + grain).coerceIn(0f, 1f)
-                val gg = (gBuf[idx] / (1f + 0.22f * gBuf[idx]) + grain).coerceIn(0f, 1f)
-                val bb = (bBuf[idx] / (1f + 0.22f * bBuf[idx]) + grain).coerceIn(0f, 1f)
+                val grain = ((hash / 255f) - 0.5f) * 0.004f
+                val rr = (rBuf[idx] / (1f + 0.16f * rBuf[idx]) + grain).coerceIn(0f, 1f)
+                val gg = (gBuf[idx] / (1f + 0.16f * gBuf[idx]) + grain).coerceIn(0f, 1f)
+                val bb = (bBuf[idx] / (1f + 0.16f * bBuf[idx]) + grain).coerceIn(0f, 1f)
                 outPixels[idx] = (0xFF shl 24) or
                     (linearToSrgb[(rr * 4095f).roundToInt()] shl 16) or
                     (linearToSrgb[(gg * 4095f).roundToInt()] shl 8) or
@@ -625,10 +640,12 @@ object OpticalBokehEngine {
         return out
     }
 
-    private fun buildFeatheredMaskBitmap(mask: FloatArray, w: Int, h: Int): Bitmap {
+    private fun buildFeatheredMaskBitmap(mask: FloatArray, w: Int, h: Int, gentleFeather: Boolean = false): Bitmap {
         val pix = IntArray(w * h)
+        val lo = if (gentleFeather) 0.28f else 0.35f
+        val span = if (gentleFeather) 0.44f else 0.36f
         for (i in pix.indices) {
-            val t = ((mask[i] - 0.35f) / 0.36f).coerceIn(0f, 1f)
+            val t = ((mask[i] - lo) / span).coerceIn(0f, 1f)
             val smooth = t * t * (3f - 2f * t)
             val a = (smooth * 255f).roundToInt().coerceIn(0, 255)
             pix[i] = (a shl 24) or 0x00FFFFFF

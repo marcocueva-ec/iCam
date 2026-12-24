@@ -532,7 +532,8 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
             hasSubject = liveHasSubject,
             focusTarget = activeTarget,
             focusX = activeFx,
-            focusY = activeFy
+            focusY = activeFy,
+            strengthScale = if (isCinematic) 0.35f else 1.0f
         )
     }
 

@@ -91,7 +91,7 @@ data class CinematicFocusKeyframe(
 data class CinematicClipMetadata(
     val clipName: String,
     val cinematicEnabled: Boolean = true,
-    val fStop: Float = 2.8f,
+    val fStop: Float = 4.0f,
     val fps: Int = 24,
     val isLog: Boolean = false,
     val durationMs: Long = 0L,
@@ -261,7 +261,7 @@ data class CameraUiState(
     // Cinematic Mode Pro State
     val cineResolution: CinematicResolution = CinematicResolution.UHD_4K,
     val cineFps: CinematicFps = CinematicFps.FPS_24,
-    val cineFStop: Float = 2.8f,
+    val cineFStop: Float = 4.0f,
     val cineShutter: ShutterPreset = ShutterPreset.AUTO,
     val cineWhiteBalance: WhiteBalancePreset = WhiteBalancePreset.AUTO,
     val cineLogEnabled: Boolean = false,

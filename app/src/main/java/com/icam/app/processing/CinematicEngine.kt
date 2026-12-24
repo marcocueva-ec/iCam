@@ -146,7 +146,8 @@ object CinematicEngine {
             focusTarget = resolved.targetType,
             focusX = resolved.focusX,
             focusY = resolved.focusY,
-            useStreamSegmenter = useStreamSegmenter
+            useStreamSegmenter = useStreamSegmenter,
+            strengthScale = 0.35f
         )
     }
 
