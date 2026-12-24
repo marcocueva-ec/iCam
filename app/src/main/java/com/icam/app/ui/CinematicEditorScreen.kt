@@ -91,7 +91,7 @@ fun CinematicEditorScreen(
             var d = item.durationMs
             val strip = mutableListOf<Bitmap>()
             try {
-                retriever.setDataSource(context, item.uri)
+                val origFile = CinematicMetadataStore.getOriginalFile(context, item.displayName); if (origFile != null) retriever.setDataSource(origFile.absolutePath) else retriever.setDataSource(context, item.uri)
                 val metaDur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
                 if (metaDur != null && metaDur > 0L) d = metaDur
                 val safeD = d.coerceAtLeast(1000L)
@@ -117,7 +117,7 @@ fun CinematicEditorScreen(
     LaunchedEffect(item.uri, currentTimeMs, meta.cinematicEnabled, meta.fStop, meta.keyframes) {
         if (isExporting) return@LaunchedEffect
         val (rendered, faces) = withContext(Dispatchers.Default) {
-            val raw = CinematicEngine.extractPreviewFrame(context, item.uri, currentTimeMs, maxDim = 760)
+            val raw = CinematicEngine.extractPreviewFrame(context, item.uri, currentTimeMs, maxDim = 760, clipName = item.displayName)
                 ?: return@withContext (null to emptyList())
             val resolved = CinematicMetadataStore.resolveFocusAt(meta, currentTimeMs)
             val fList = CinematicEngine.detectFacesFromBitmap(

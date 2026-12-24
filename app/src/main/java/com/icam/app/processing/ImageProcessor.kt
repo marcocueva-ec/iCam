@@ -23,7 +23,6 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 object ImageProcessor {
@@ -528,9 +527,6 @@ object ImageProcessor {
         return out
     }
 
-    /**
-     * Apple-style Optical Portrait Bokeh (Guided Filter + Background Inpainting + Linear Disc Bokeh).
-     */
     fun applyPortraitBokeh(src: Bitmap, fStop: Float, lighting: PortraitLighting): Bitmap {
         return OpticalBokehEngine.applyAppleOpticalBokeh(
             source = src,
@@ -553,45 +549,7 @@ object ImageProcessor {
         styleColor: Float,
         stylePalette: Float
     ): Triple<Uri, String, String>? {
-        if (slices.size < 2) return null
-        val h = slices.first().height
-        val sliceW = slices.first().width
-        val step = max(24, (sliceW * 0.24f).roundToInt())
-        val feather = max(12, (step * 0.45f).roundToInt())
-        val totalW = sliceW + (slices.size - 1) * step
-
-        val pano = Bitmap.createBitmap(totalW, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(pano)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(slices[0], 0f, 0f, paint)
-
-        val centerStart = (sliceW - step - feather) / 2
-        val stripWidth = step + feather
-
-        for (i in 1 until slices.size) {
-            val s = slices[i]
-            val srcStrip = Bitmap.createBitmap(
-                s,
-                centerStart.coerceIn(0, s.width - stripWidth),
-                0,
-                stripWidth.coerceAtMost(s.width),
-                min(h, s.height)
-            )
-            val feathered = Bitmap.createBitmap(srcStrip.width, srcStrip.height, Bitmap.Config.ARGB_8888)
-            val fc = Canvas(feathered)
-            fc.drawBitmap(srcStrip, 0f, 0f, null)
-            val gradPaint = Paint().apply {
-                shader = LinearGradient(0f, 0f, feather.toFloat(), 0f, Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP)
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-            }
-            fc.drawRect(0f, 0f, feather.toFloat(), srcStrip.height.toFloat(), gradPaint)
-            srcStrip.recycle()
-
-            val drawX = (sliceW / 2) + (i - 1) * step - feather / 2
-            canvas.drawBitmap(feathered, drawX.toFloat(), 0f, paint)
-            feathered.recycle()
-        }
-
+        val pano = PanoramaStitcher.stitch(slices) ?: return null
         val styled = applyStyleToBitmap(pano, style, styleTone, styleColor, stylePalette)
         pano.recycle()
         val saved = saveBitmapToGallery(context, styled, preferHeif = false, prefix = "ICAM_PANO")

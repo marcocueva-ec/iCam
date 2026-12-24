@@ -30,6 +30,7 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.core.content.ContextCompat
 import com.icam.app.data.CinematicMetadataStore
+import com.icam.app.processing.CinematicEngine
 import com.icam.app.processing.ImageProcessor
 import java.io.File
 import java.text.SimpleDateFormat
@@ -101,7 +102,6 @@ class Camera2Engine(
     private var settings: ICamSettings = ICamSettings()
     private var isFrontActive: Boolean = false
 
-    // Cinematic Mode Pro runtime parameters
     private var cineResolution: CinematicResolution = CinematicResolution.UHD_4K
     private var cineFps: CinematicFps = CinematicFps.FPS_24
     private var cineFStop: Float = 2.8f
@@ -109,13 +109,11 @@ class Camera2Engine(
     private var cineWhiteBalance: WhiteBalancePreset = WhiteBalancePreset.AUTO
     private var cineLogEnabled: Boolean = false
 
-    // AE telemetry for manual shutter ISO matching & Night Mode auto detection
     @Volatile private var lastAutoIso: Int = 200
     @Volatile private var lastAutoExposureNs: Long = 16_666_667L
     @Volatile private var lowLightState: Boolean = false
     private var lastLowLightCheckMs: Long = 0L
 
-    // Live Cinematic focus keyframe timeline (accounts for pause intervals)
     private val cineKfLock = Any()
     private var recordingStartElapsedMs: Long = 0L
     private var pausedAtElapsedMs: Long = 0L
@@ -137,7 +135,6 @@ class Camera2Engine(
     private var isQuickTakeSession: Boolean = false
     private var nextSingleForcePortrait: Boolean = false
 
-    // Multi-frame capture (Smart HDR & Night Mode)
     private val multiLock = Any()
     private var multiCaptureMode: MultiCaptureMode = MultiCaptureMode.NONE
     private var multiExpectedCount: Int = 0
@@ -146,7 +143,6 @@ class Camera2Engine(
     private var multiProgressCallback: ((Int, Int) -> Unit)? = null
     private var multiTimeoutRunnable: Runnable? = null
 
-    // Synchronized RAW capture pairing
     private val rawLock = Any()
     private var pendingRawImage: Image? = null
     private var pendingRawResult: TotalCaptureResult? = null
@@ -488,9 +484,20 @@ class Camera2Engine(
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         builder.set(
             CaptureRequest.CONTROL_AF_MODE,
-            if (forVideo) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-            else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            when {
+                isCinematic && lastCineLocked -> CaptureRequest.CONTROL_AF_MODE_AUTO
+                forVideo -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                else -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            }
         )
+
+        // Anchor AF/AE metering to the active Cinematic subject/hand point so startRecording() NEVER jumps to background!
+        if (isCinematic) {
+            buildMeteringRect(lastCineFocusX, lastCineFocusY)?.let { metering ->
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, metering)
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, metering)
+            }
+        }
 
         if (isCinematic && cineWhiteBalance.kelvin != null) {
             builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
@@ -633,7 +640,7 @@ class Camera2Engine(
         val sensorArray: Rect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
         val cx = (normY.coerceIn(0.05f, 0.95f) * sensorArray.width()).toInt()
         val cy = ((1f - normX.coerceIn(0.05f, 0.95f)) * sensorArray.height()).toInt()
-        val halfSize = (sensorArray.width() * 0.09f).toInt()
+        val halfSize = (sensorArray.width() * 0.085f).toInt()
         val rect = Rect(
             (cx - halfSize).coerceAtLeast(0),
             (cy - halfSize).coerceAtLeast(0),
@@ -643,11 +650,9 @@ class Camera2Engine(
         return arrayOf(MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX - 1))
     }
 
-    /**
-     * Smoothly steers Continuous Video AF toward a tracked face WITHOUT triggering AF_TRIGGER_START,
-     * fixing focus hunting/loss in Cinematic Mode.
-     */
     fun updateContinuousFocusRegion(normX: Float, normY: Float) {
+        lastCineFocusX = normX
+        lastCineFocusY = normY
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
         val metering = buildMeteringRect(normX, normY) ?: return
@@ -674,11 +679,8 @@ class Camera2Engine(
         lastCineFaceId = faceId
         lastCineLocked = isLocked
 
-        if (isLocked) {
-            focusAt(focusX, focusY, lock = true)
-        } else {
-            updateContinuousFocusRegion(focusX, focusY)
-        }
+        // Immediate crisp optical focus pull on tapped object/hand/person
+        focusAt(focusX, focusY, lock = isLocked)
 
         if (isRecordingVideo && currentMode == CameraMode.CINEMATIC) {
             val now = SystemClock.elapsedRealtime()
@@ -731,6 +733,7 @@ class Camera2Engine(
 
     fun unlockAeAf() {
         aeAfLocked = false
+        lastCineLocked = false
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
         try {
@@ -808,10 +811,6 @@ class Camera2Engine(
         }
     }
 
-    /**
-     * Captures a 3-exposure Smart HDR bracket (-1.5 EV highlights, 0 EV midtones, +1.3 EV shadows)
-     * and fuses them in ImageProcessor for Apple-style dynamic range.
-     */
     private fun captureSmartHdrBracket(forcePortrait: Boolean): Boolean {
         val device = cameraDevice ?: return false
         val session = captureSession ?: return false
@@ -852,9 +851,6 @@ class Camera2Engine(
         }
     }
 
-    /**
-     * Multi-frame Night Mode capture (4 to 8 frames stacked to lift shadows & suppress sensor noise).
-     */
     fun captureNightMode(frameCount: Int, onProgress: (Int, Int) -> Unit) {
         val device = cameraDevice ?: return
         val session = captureSession ?: return
@@ -1183,38 +1179,61 @@ class Camera2Engine(
         if (rawFile != null && rawFile.exists() && rawFile.length() > 1024) {
             processingExecutor.execute {
                 var finalFile = rawFile
-                var slowFile: File? = null
+                var tempProcessedFile: File? = null
+
+                if (recordedMode == CameraMode.CINEMATIC) {
+                    val prefix = if (snapLog && !wasQuickTake) "ICAM_CINE_LOG" else "ICAM_CINE"
+                    val clipName = "${prefix}_${timestamp()}.mp4"
+                    val meta = CinematicClipMetadata(
+                        clipName = clipName,
+                        cinematicEnabled = true,
+                        fStop = snapFStop,
+                        fps = snapFps,
+                        isLog = snapLog,
+                        durationMs = durationMs,
+                        keyframes = snapKeyframes
+                    )
+                    // Save clean non-destructive master for Gallery post-editing (f-stop & Rack Focus)
+                    CinematicMetadataStore.saveOriginalCopy(context, clipName, rawFile)
+                    CinematicMetadataStore.save(context, meta)
+
+                    val renderedOut = File(context.cacheDir, "icam_cine_out_${timestamp()}.mp4")
+                    val renderedOk = CinematicEngine.renderCinematicFileToMp4(
+                        context = context,
+                        sourceFile = rawFile,
+                        outputFile = renderedOut,
+                        meta = meta
+                    )
+                    if (renderedOk && renderedOut.exists() && renderedOut.length() > 1024L) {
+                        finalFile = renderedOut
+                        tempProcessedFile = renderedOut
+                    }
+                    val savedUri = copyVideoToGalleryWithName(finalFile, clipName)
+                    rawFile.delete()
+                    tempProcessedFile?.delete()
+                    if (savedUri != null) {
+                        val label = if (renderedOk) "Clip Cine guardado \u00B7 Editable" else "Clip Cine guardado"
+                        onMediaSaved(savedUri, label, true, clipName)
+                    }
+                    return@execute
+                }
+
                 if (recordedMode == CameraMode.SLO_MO) {
                     val outSlow = File(context.cacheDir, "icam_slomo_${timestamp()}.mp4")
                     if (ImageProcessor.retimeVideoToSlowMotion(rawFile, outSlow)) {
                         finalFile = outSlow
-                        slowFile = outSlow
+                        tempProcessedFile = outSlow
                     }
                 }
                 val savedPair = copyVideoToGallery(finalFile, recordedMode, snapLog && !wasQuickTake)
                 rawFile.delete()
-                slowFile?.delete()
+                tempProcessedFile?.delete()
                 if (savedPair != null) {
                     val (savedUri, clipName) = savedPair
-                    if (recordedMode == CameraMode.CINEMATIC) {
-                        CinematicMetadataStore.save(
-                            context,
-                            CinematicClipMetadata(
-                                clipName = clipName,
-                                cinematicEnabled = true,
-                                fStop = snapFStop,
-                                fps = snapFps,
-                                isLog = snapLog,
-                                durationMs = durationMs,
-                                keyframes = snapKeyframes
-                            )
-                        )
-                    }
                     val label = when {
                         wasQuickTake -> "QuickTake guardado"
                         recordedMode == CameraMode.SLO_MO -> "C\u00E1m. Lenta guardada"
                         recordedMode == CameraMode.TIME_LAPSE -> "Time-Lapse guardado"
-                        recordedMode == CameraMode.CINEMATIC -> "Clip Cine guardado \u00B7 Editable"
                         else -> if (settings.proResLogMode) "Video Log guardado" else "Video guardado"
                     }
                     onMediaSaved(savedUri, label, true, clipName)
@@ -1224,14 +1243,19 @@ class Camera2Engine(
     }
 
     private fun copyVideoToGallery(file: File, mode: CameraMode, isCineLog: Boolean): Pair<Uri, String>? {
+        val prefix = when (mode) {
+            CameraMode.SLO_MO -> "ICAM_SLOMO"
+            CameraMode.TIME_LAPSE -> "ICAM_TIMELAPSE"
+            CameraMode.CINEMATIC -> if (isCineLog) "ICAM_CINE_LOG" else "ICAM_CINE"
+            else -> if (settings.proResLogMode) "ICAM_LOG" else "ICAM_VID"
+        }
+        val displayName = "${prefix}_${timestamp()}.mp4"
+        val uri = copyVideoToGalleryWithName(file, displayName) ?: return null
+        return uri to displayName
+    }
+
+    private fun copyVideoToGalleryWithName(file: File, displayName: String): Uri? {
         return try {
-            val prefix = when (mode) {
-                CameraMode.SLO_MO -> "ICAM_SLOMO"
-                CameraMode.TIME_LAPSE -> "ICAM_TIMELAPSE"
-                CameraMode.CINEMATIC -> if (isCineLog) "ICAM_CINE_LOG" else "ICAM_CINE"
-                else -> if (settings.proResLogMode) "ICAM_LOG" else "ICAM_VID"
-            }
-            val displayName = "${prefix}_${timestamp()}.mp4"
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -1242,7 +1266,7 @@ class Camera2Engine(
             context.contentResolver.openOutputStream(uri)?.use { out ->
                 file.inputStream().use { inp -> inp.copyTo(out) }
             }
-            uri to displayName
+            uri
         } catch (_: Exception) { null }
     }
 

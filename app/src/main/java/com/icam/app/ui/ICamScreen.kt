@@ -257,8 +257,8 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
         val tv = textureViewRef ?: return
         val bmp = tv.getBitmap(720, 960) ?: return
         panoSlices.add(bmp)
-        uiState = uiState.copy(panoProgress = (panoSlices.size / 36f).coerceIn(0f, 1f))
-        if (panoSlices.size >= 36) finishPanorama()
+        uiState = uiState.copy(panoProgress = (panoSlices.size / 24f).coerceIn(0f, 1f))
+        if (panoSlices.size >= 24) finishPanorama()
     }
 
     DisposableEffect(Unit) {
@@ -269,7 +269,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                 if (uiState.isCapturingPano && delta > 0f) {
                     panoYawAccum += delta
                     if (panoYawAccum >= panoNextCaptureYaw) {
-                        panoNextCaptureYaw += 3.0f
+                        panoNextCaptureYaw += 5.0f
                         scope.launch(Dispatchers.Main) { capturePanoSlice() }
                     }
                 }
@@ -695,7 +695,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
             isVideoPaused = false,
             isQuickTakeActive = false,
             isQuickTakeLocked = false,
-            isProcessing = uiState.mode == CameraMode.SLO_MO
+            isProcessing = (uiState.mode == CameraMode.SLO_MO || uiState.mode == CameraMode.CINEMATIC), statusToast = if (uiState.mode == CameraMode.CINEMATIC) "Aplicando desenfoque Cine..." else uiState.statusToast
         )
         engine.stopRecording()
     }
@@ -730,7 +730,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     panoSlices.forEach { it.recycle() }
                     panoSlices.clear()
                     panoYawAccum = 0f
-                    panoNextCaptureYaw = 3.0f
+                    panoNextCaptureYaw = 5.0f
                     engine.lockForPanorama(true)
                     soundAndHaptics.playVideoChime(isStart = true)
                     uiState = uiState.copy(isCapturingPano = true, panoProgress = 0.04f)

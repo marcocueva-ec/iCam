@@ -10,8 +10,8 @@ import java.io.File
 import kotlin.math.abs
 
 data class ResolvedRackFocus(
-    val subjectSharpness: Float,    // 1f = sujeto enfocado, 0f = sujeto desenfocado
-    val backgroundSharpness: Float, // 1f = fondo enfocado, 0f = fondo desenfocado
+    val subjectSharpness: Float,
+    val backgroundSharpness: Float,
     val focusX: Float,
     val focusY: Float,
     val targetType: FocusTargetType
@@ -19,10 +19,40 @@ data class ResolvedRackFocus(
 
 object CinematicMetadataStore {
 
+    private fun safeBase(clipName: String): String =
+        clipName.substringBeforeLast(".").replace(Regex("[^a-zA-Z0-9_-]"), "_")
+
     private fun metaFile(context: Context, clipName: String): File {
         val dir = File(context.filesDir, "cinematic_meta").apply { mkdirs() }
-        val base = clipName.substringBeforeLast(".").replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        return File(dir, "$base.json")
+        return File(dir, "${safeBase(clipName)}.json")
+    }
+
+    private fun originalsDir(context: Context): File =
+        File(context.filesDir, "cinematic_originals").apply { mkdirs() }
+
+    fun saveOriginalCopy(context: Context, clipName: String, srcFile: File): File? {
+        return try {
+            val dst = File(originalsDir(context), "${safeBase(clipName)}.mp4")
+            srcFile.copyTo(dst, overwrite = true)
+            dst
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun linkOriginalReference(context: Context, newClipName: String, existingOriginalClipName: String) {
+        val src = getOriginalFile(context, existingOriginalClipName) ?: return
+        try {
+            val dst = File(originalsDir(context), "${safeBase(newClipName)}.mp4")
+            if (src.absolutePath != dst.absolutePath) {
+                src.copyTo(dst, overwrite = true)
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun getOriginalFile(context: Context, clipName: String): File? {
+        val f = File(originalsDir(context), "${safeBase(clipName)}.mp4")
+        return if (f.exists() && f.length() > 1024L) f else null
     }
 
     fun save(context: Context, meta: CinematicClipMetadata) {
@@ -114,6 +144,7 @@ object CinematicMetadataStore {
 
     fun delete(context: Context, clipName: String) {
         try { metaFile(context, clipName).delete() } catch (_: Exception) {}
+        try { File(originalsDir(context), "${safeBase(clipName)}.mp4").delete() } catch (_: Exception) {}
     }
 
     fun addOrReplaceKeyframe(
@@ -132,9 +163,6 @@ object CinematicMetadataStore {
         return current.filterNot { it.timeMs == targetTimeMs }.sortedBy { it.timeMs }
     }
 
-    /**
-     * Computes smooth Apple-like Rack Focus easing (450ms smoothstep transition) at any timestamp.
-     */
     fun resolveFocusAt(meta: CinematicClipMetadata, timeMs: Long): ResolvedRackFocus {
         if (!meta.cinematicEnabled) {
             return ResolvedRackFocus(1f, 1f, 0.5f, 0.5f, FocusTargetType.SUBJECT)
@@ -151,7 +179,6 @@ object CinematicMetadataStore {
         val transitionMs = 450f
         val elapsed = (timeMs - curr.timeMs).coerceAtLeast(0L).toFloat()
         val rawT = if (activeIdx == 0) 1f else (elapsed / transitionMs).coerceIn(0f, 1f)
-        // Cubic smoothstep for natural cinematic focus pull
         val t = rawT * rawT * (3f - 2f * rawT)
 
         val prevSubj = if (prev.targetType == FocusTargetType.BACKGROUND) 0f else 1f
