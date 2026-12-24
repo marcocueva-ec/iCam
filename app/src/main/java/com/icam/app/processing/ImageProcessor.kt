@@ -13,10 +13,6 @@ import android.provider.MediaStore
 import android.view.View
 import androidx.exifinterface.media.ExifInterface
 import androidx.heifwriter.HeifWriter
-import com.google.android.gms.tasks.Tasks
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.segmentation.Segmentation
-import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import com.icam.app.camera.*
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -31,13 +27,6 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 object ImageProcessor {
-
-    private val selfieSegmenter by lazy {
-        val opts = SelfieSegmenterOptions.Builder()
-            .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
-            .build()
-        Segmentation.getClient(opts)
-    }
 
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
@@ -183,10 +172,6 @@ object ImageProcessor {
         return saved
     }
 
-    /**
-     * Smart HDR Exposure Fusion: merges 3 bracketed exposures (-1.5 EV, 0 EV, +1.3 EV)
-     * using well-exposedness Gaussian weights so skies stay detailed and shadows open up cleanly.
-     */
     fun processAndSaveHdrPhoto(
         context: Context,
         framesBytes: List<ByteArray>,
@@ -254,7 +239,6 @@ object ImageProcessor {
                 val b = p and 0xFF
                 val lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
                 val diff = lum - 0.50f
-                // Gaussian well-exposedness weight (sigma = 0.23)
                 val weight = (exp(-(diff * diff) / 0.1058f) + 0.04f)
                 rA[i] += r * weight
                 gA[i] += g * weight
@@ -294,9 +278,6 @@ object ImageProcessor {
         return saved
     }
 
-    /**
-     * Night Mode Multi-Frame Stacking with motion/ghost rejection and gentle shadow lift.
-     */
     fun processAndSaveNightPhoto(
         context: Context,
         framesBytes: List<ByteArray>,
@@ -365,7 +346,6 @@ object ImageProcessor {
                     val dg = abs(g - ((rp ushr 8) and 0xFF))
                     val db = abs(b - (rp and 0xFF))
                     val diff = (dr + dg + db) / 3f
-                    // Reject moving pixels to prevent ghosting while stacking static noise away
                     if (diff < 22f) 1.0f else if (diff < 45f) 0.35f else 0.05f
                 }
                 rA[i] += r * weight
@@ -379,7 +359,6 @@ object ImageProcessor {
 
         val outPix = curPix!!
         val rA = rAcc; val gA = gAcc!!; val bA = bAcc!!; val wA = wAcc!!
-        // Soft S-curve shadow lift tuned for low-light Night Mode
         for (i in outPix.indices) {
             val inv = 1f / wA[i].coerceAtLeast(0.001f)
             val rf = liftShadow((rA[i] * inv) / 255f)
@@ -407,7 +386,6 @@ object ImageProcessor {
 
     private fun liftShadow(v: Float): Float {
         val x = v.coerceIn(0f, 1f)
-        // Lifts dark shadows smoothly while rolling off highlights cleanly
         return (x + 0.18f * x * (1f - x) * (1f - x) * 2.4f).coerceIn(0f, 1f)
     }
 
@@ -423,9 +401,6 @@ object ImageProcessor {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 
-    /**
-     * Full non-destructive Photo Editor renderer (Gallery -> Edit Photo).
-     */
     fun renderEditedPhoto(source: Bitmap, params: PhotoEditParams): Bitmap {
         var working = if (params.cropAspect != null) {
             cropToAspectRatio(source, params.cropAspect)
@@ -439,7 +414,6 @@ object ImageProcessor {
             working = p
         }
 
-        // Apply Photographic Style + manual Exposure/Contrast/Warmth/Saturation
         val cm = buildStyleColorMatrix(params.style, params.styleTone, params.styleColor, params.stylePalette)
         val extraSat = (1f + params.saturation * 0.65f).coerceIn(0f, 2f)
         if (abs(params.saturation) > 0.01f) {
@@ -471,7 +445,6 @@ object ImageProcessor {
         canvas.drawBitmap(working, 0f, 0f, paint)
         working.recycle()
 
-        // Apply Shadows & Highlights curve if modified
         if (abs(params.shadows) > 0.02f || abs(params.highlights) > 0.02f) {
             val w = graded.width
             val h = graded.height
@@ -555,126 +528,21 @@ object ImageProcessor {
         return out
     }
 
+    /**
+     * Apple-style Optical Portrait Bokeh (Guided Filter + Background Inpainting + Linear Disc Bokeh).
+     */
     fun applyPortraitBokeh(src: Bitmap, fStop: Float, lighting: PortraitLighting): Bitmap {
-        return try {
-            val scale = min(1f, 640f / max(src.width, src.height))
-            val segW = max(64, (src.width * scale).roundToInt())
-            val segH = max(64, (src.height * scale).roundToInt())
-            val smallForSeg = Bitmap.createScaledBitmap(src, segW, segH, true)
-
-            val mask = Tasks.await(selfieSegmenter.process(InputImage.fromBitmap(smallForSeg, 0)))
-            smallForSeg.recycle()
-
-            val mw = mask.width
-            val mh = mask.height
-            val maskPixels = IntArray(mw * mh)
-            val buf = mask.buffer
-            buf.rewind()
-            for (i in maskPixels.indices) {
-                val conf = buf.float
-                val alpha = (((conf - 0.35f) / 0.45f).coerceIn(0f, 1f) * 255f).roundToInt()
-                maskPixels[i] = Color.argb(alpha, 255, 255, 255)
-            }
-            val rawMaskBmp = Bitmap.createBitmap(maskPixels, mw, mh, Bitmap.Config.ARGB_8888)
-            val smoothMask = fastBoxBlur(rawMaskBmp, 3)
-            rawMaskBmp.recycle()
-
-            val blurFactor = ((16f - fStop) / 14.6f).coerceIn(0.05f, 1f)
-            val bgScale = 0.22f
-            val bgSmall = Bitmap.createScaledBitmap(src, max(64, (src.width * bgScale).roundToInt()), max(64, (src.height * bgScale).roundToInt()), true)
-            val blurredSmall = fastBoxBlur(bgSmall, max(2, (blurFactor * 16f).roundToInt()))
-            bgSmall.recycle()
-
-            val result = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(result)
-            val fullRect = Rect(0, 0, src.width, src.height)
-
-            when (lighting) {
-                PortraitLighting.STAGE -> canvas.drawColor(Color.BLACK)
-                PortraitLighting.CONTOUR -> {
-                    val bgPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setScale(0.68f, 0.68f, 0.72f, 1f) })
-                    }
-                    canvas.drawBitmap(blurredSmall, null, fullRect, bgPaint)
-                }
-                else -> canvas.drawBitmap(blurredSmall, null, fullRect, Paint(Paint.FILTER_BITMAP_FLAG))
-            }
-            blurredSmall.recycle()
-
-            val layerId = canvas.saveLayer(0f, 0f, src.width.toFloat(), src.height.toFloat(), null)
-            val fgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            if (lighting == PortraitLighting.STUDIO) {
-                fgPaint.colorFilter = ColorMatrixColorFilter(
-                    ColorMatrix(
-                        floatArrayOf(
-                            1.06f, 0f, 0f, 0f, 10f,
-                            0f, 1.06f, 0f, 0f, 10f,
-                            0f, 0f, 1.05f, 0f, 10f,
-                            0f, 0f, 0f, 1f, 0f
-                        )
-                    )
-                )
-            }
-            canvas.drawBitmap(src, 0f, 0f, fgPaint)
-            val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-            }
-            canvas.drawBitmap(smoothMask, null, fullRect, maskPaint)
-            canvas.restoreToCount(layerId)
-            smoothMask.recycle()
-            result
-        } catch (_: Exception) {
-            src
-        }
-    }
-
-    private fun fastBoxBlur(src: Bitmap, radius: Int): Bitmap {
-        val w = src.width
-        val h = src.height
-        val pix = IntArray(w * h)
-        src.getPixels(pix, 0, w, 0, 0, w, h)
-        val tmp = IntArray(w * h)
-        val r = radius.coerceIn(1, 24)
-        val div = r * 2 + 1
-
-        repeat(3) {
-            for (y in 0 until h) {
-                var aSum = 0; var rSum = 0; var gSum = 0; var bSum = 0
-                val row = y * w
-                for (i in -r..r) {
-                    val p = pix[row + i.coerceIn(0, w - 1)]
-                    aSum += (p ushr 24) and 0xFF; rSum += (p ushr 16) and 0xFF
-                    gSum += (p ushr 8) and 0xFF; bSum += p and 0xFF
-                }
-                for (x in 0 until w) {
-                    tmp[row + x] = ((aSum / div) shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
-                    val addP = pix[row + (x + r + 1).coerceIn(0, w - 1)]
-                    val remP = pix[row + (x - r).coerceIn(0, w - 1)]
-                    aSum += ((addP ushr 24) and 0xFF) - ((remP ushr 24) and 0xFF)
-                    rSum += ((addP ushr 16) and 0xFF) - ((remP ushr 16) and 0xFF)
-                    gSum += ((addP ushr 8) and 0xFF) - ((remP ushr 8) and 0xFF)
-                    bSum += (addP and 0xFF) - (remP and 0xFF)
-                }
-            }
-            for (x in 0 until w) {
-                var aSum = 0; var rSum = 0; var gSum = 0; var bSum = 0
-                for (i in -r..r) {
-                    val p = tmp[i.coerceIn(0, h - 1) * w + x]
-                    aSum += (p ushr 24) and 0xFF; rSum += (p ushr 16) and 0xFF
-                    gSum += (p ushr 8) and 0xFF; bSum += p and 0xFF
-                }
-                for (y in 0 until h) {
-                    pix[y * w + x] = ((aSum / div) shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
-                    val addP = tmp[(y + r + 1).coerceIn(0, h - 1) * w + x]
-                    val remP = tmp[(y - r).coerceIn(0, h - 1) * w + x]
-                    aSum += ((addP ushr 24) and 0xFF) - ((remP ushr 24) and 0xFF)
-                    rSum += ((addP ushr 16) and 0xFF) - ((remP ushr 16) and 0xFF)
-                    gSum += ((addP ushr 8) and 0xFF) - ((remP ushr 8) and 0xFF)
-                    bSum += (addP and 0xFF) - (remP and 0xFF)
-                }
-            }
-        }
-        return Bitmap.createBitmap(pix, w, h, Bitmap.Config.ARGB_8888)
+        return OpticalBokehEngine.applyAppleOpticalBokeh(
+            source = src,
+            fStop = fStop,
+            lighting = lighting,
+            subjectSharpness = 1.0f,
+            backgroundSharpness = 0.0f,
+            focusTarget = FocusTargetType.SUBJECT,
+            focusX = 0.5f,
+            focusY = 0.45f,
+            useStreamSegmenter = false
+        )
     }
 
     fun stitchAndSavePanorama(

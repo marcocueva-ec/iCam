@@ -55,6 +55,7 @@ import com.icam.app.data.LivePhotoStore
 import com.icam.app.data.SettingsRepository
 import com.icam.app.processing.CinematicEngine
 import com.icam.app.processing.ImageProcessor
+import com.icam.app.processing.OpticalBokehEngine
 import com.icam.app.utils.LevelAndGyroSensor
 import com.icam.app.utils.SoundAndHaptics
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +80,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
     val scope = rememberCoroutineScope()
     val soundAndHaptics = remember { SoundAndHaptics(context) }
     val settingsRepo = remember { SettingsRepository(context) }
+    val gpuBokehController = remember { OpticalBokehEngine.LiveGpuBokehController() }
 
     var settings by remember { mutableStateOf(settingsRepo.load()) }
     var showSettingsScreen by remember { mutableStateOf(false) }
@@ -138,20 +140,19 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
     var zenithDx by remember { mutableFloatStateOf(0f) }
     var zenithDy by remember { mutableFloatStateOf(0f) }
 
-    // Live Cinematic Face Tracking + Real-Time Bokeh Overlay
+    // Live GPU Optical Depth Matte (60fps AGSL shader input) + Face Tracking
     var trackedFaces by remember { mutableStateOf<List<TrackedFace>>(emptyList()) }
-    var liveCineBokehBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var liveDepthMask by remember { mutableStateOf<Bitmap?>(null) }
+    var liveHasSubject by remember { mutableStateOf(false) }
     var lastTrackedOpticalX by remember { mutableFloatStateOf(0.5f) }
     var lastTrackedOpticalY by remember { mutableFloatStateOf(0.45f) }
 
-    // Live Photo rolling frame ring buffer (10 frames)
+    // Live Photo rolling frame ring buffer
     val liveRingBuffer = remember { ArrayDeque<Bitmap>() }
     val liveRingLock = remember { Any() }
 
-    // Burst gesture state
     var isBurstGestureActive by remember { mutableStateOf(false) }
 
-    // Panorama state
     val panoSlices = remember { mutableStateListOf<Bitmap>() }
     var panoYawAccum by remember { mutableFloatStateOf(0f) }
     var panoNextCaptureYaw by remember { mutableFloatStateOf(0f) }
@@ -164,7 +165,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     lastThumb = withContext(Dispatchers.IO) {
                         try { context.contentResolver.loadThumbnail(uri, Size(180, 180), null) } catch (_: Exception) { null }
                     }
-                    // Attach Live Photo motion clip if enabled on Photo capture
                     if (!isVideo && uiState.livePhotoActive && savedName != null &&
                         uiState.mode == CameraMode.PHOTO && !savedName.endsWith(".dng", ignoreCase = true)
                     ) {
@@ -200,7 +200,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
         )
     }
 
-    // Persist preserved settings automatically
     LaunchedEffect(
         uiState.mode, uiState.format, uiState.resolution,
         uiState.style, uiState.styleTone, uiState.styleColor, uiState.stylePalette, uiState.evBias
@@ -285,6 +284,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
         sensor.start()
         onDispose {
             sensor.stop()
+            OpticalBokehEngine.resetLiveTemporalMask()
             synchronized(liveRingLock) {
                 while (liveRingBuffer.isNotEmpty()) liveRingBuffer.pollFirst()?.recycle()
             }
@@ -293,73 +293,105 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
     }
 
     val isCinematic = uiState.mode == CameraMode.CINEMATIC
+    val isPortraitLive = uiState.mode == CameraMode.PORTRAIT || (uiState.mode == CameraMode.PHOTO && uiState.autoPortraitActive)
     val isVideoFamily = uiState.mode == CameraMode.VIDEO || isCinematic ||
         uiState.mode == CameraMode.SLO_MO || uiState.mode == CameraMode.TIME_LAPSE
+    val needsLiveDepthMask = ((isCinematic && settings.liveCinematicBlur) || isPortraitLive) &&
+        !showSettingsScreen && !showGalleryScreen
 
-    // 1. Live Cinematic Face Tracking + Real-Time Bokeh Overlay Loop (Fixed AF: no AF_TRIGGER spam!)
-    LaunchedEffect(uiState.mode, settings.liveCinematicBlur, textureViewRef, showSettingsScreen, showGalleryScreen) {
-        if (uiState.mode != CameraMode.CINEMATIC || showSettingsScreen || showGalleryScreen) {
-            trackedFaces = emptyList()
-            liveCineBokehBitmap = null
+    // 1. Unified Live Depth Matte (GPU AGSL Shader) + Face Tracking Loop
+    LaunchedEffect(needsLiveDepthMask, isCinematic, uiState.activeLens, textureViewRef) {
+        if (!needsLiveDepthMask) {
+            if (!isCinematic) trackedFaces = emptyList()
+            liveDepthMask = null
+            liveHasSubject = false
+            OpticalBokehEngine.resetLiveTemporalMask()
             return@LaunchedEffect
         }
+        OpticalBokehEngine.resetLiveTemporalMask()
         while (isActive) {
             val tv = textureViewRef
             if (tv != null && tv.isAvailable && !isTransitioning) {
+                val capW = if (isCinematic) 144 else 160
+                val capH = if (isCinematic) 256 else 214
                 val snap = withContext(Dispatchers.Main) {
-                    try { tv.getBitmap(180, 320) } catch (_: Exception) { null }
+                    try { tv.getBitmap(capW, capH) } catch (_: Exception) { null }
                 }
                 if (snap != null) {
-                    val fStopNow = uiState.cineFStop
                     val targetNow = uiState.cineFocusTarget
                     val fxNow = uiState.cineFocusX
                     val fyNow = uiState.cineFocusY
                     val lockedId = if (uiState.cineTrackingLocked) uiState.cineLockedFaceId else null
-                    val blurEnabled = settings.liveCinematicBlur
 
-                    val (detected, bokehLayer) = withContext(Dispatchers.Default) {
-                        val faces = CinematicEngine.detectFacesFromBitmap(
-                            frame = snap,
-                            lockedFaceId = lockedId,
-                            focusX = fxNow,
-                            focusY = fyNow,
-                            isFocusOnBackground = targetNow == FocusTargetType.BACKGROUND
-                        )
-                        val bokeh = if (blurEnabled) {
-                            CinematicEngine.renderLiveBokehOverlay(
+                    val (maskPair, detected) = withContext(Dispatchers.Default) {
+                        val depth = OpticalBokehEngine.computeLiveDepthMask(snap)
+                        val faces = if (isCinematic) {
+                            CinematicEngine.detectFacesFromBitmap(
                                 frame = snap,
-                                fStop = fStopNow,
-                                focusTarget = targetNow,
+                                lockedFaceId = lockedId,
                                 focusX = fxNow,
-                                focusY = fyNow
+                                focusY = fyNow,
+                                isFocusOnBackground = targetNow == FocusTargetType.BACKGROUND
                             )
-                        } else null
+                        } else emptyList()
                         snap.recycle()
-                        faces to bokeh
+                        depth to faces
                     }
-                    trackedFaces = detected
-                    liveCineBokehBitmap = bokehLayer
 
-                    // Steer Continuous Video AF smoothly ONLY when face moves significantly (no hunting!)
-                    val primary = detected.firstOrNull { it.isPrimaryFocus }
-                    if (primary != null && uiState.cineFocusTarget == FocusTargetType.SUBJECT && !uiState.cineTrackingLocked) {
-                        val dist = hypot(
-                            (primary.centerX - lastTrackedOpticalX).toDouble(),
-                            (primary.centerY - lastTrackedOpticalY).toDouble()
-                        )
-                        if (dist > 0.14) {
-                            lastTrackedOpticalX = primary.centerX
-                            lastTrackedOpticalY = primary.centerY
-                            engine.updateContinuousFocusRegion(primary.centerX, primary.centerY)
+                    // Let HWUI/GC safely reclaim previous BitmapShader backing bitmap
+                    liveDepthMask = maskPair.first
+                    liveHasSubject = maskPair.second
+
+                    if (isCinematic) {
+                        trackedFaces = detected
+                        val primary = detected.firstOrNull { it.isPrimaryFocus }
+                        if (primary != null && uiState.cineFocusTarget == FocusTargetType.SUBJECT && !uiState.cineTrackingLocked) {
+                            val dist = hypot(
+                                (primary.centerX - lastTrackedOpticalX).toDouble(),
+                                (primary.centerY - lastTrackedOpticalY).toDouble()
+                            )
+                            if (dist > 0.14) {
+                                lastTrackedOpticalX = primary.centerX
+                                lastTrackedOpticalY = primary.centerY
+                                engine.updateContinuousFocusRegion(primary.centerX, primary.centerY)
+                            }
                         }
                     }
                 }
             }
-            delay(130)
+            delay(95)
         }
     }
 
-    // 2. Auto-Portrait Detection in PHOTO Mode (shows floating f button when person is in frame)
+    // 1b. Face tracking only when Cinematic Mode is open with Live Blur switched OFF in settings
+    LaunchedEffect(isCinematic, settings.liveCinematicBlur, textureViewRef, showSettingsScreen, showGalleryScreen) {
+        if (!isCinematic || settings.liveCinematicBlur || showSettingsScreen || showGalleryScreen) return@LaunchedEffect
+        while (isActive) {
+            val tv = textureViewRef
+            if (tv != null && tv.isAvailable && !isTransitioning) {
+                val snap = withContext(Dispatchers.Main) {
+                    try { tv.getBitmap(160, 284) } catch (_: Exception) { null }
+                }
+                if (snap != null) {
+                    val detected = withContext(Dispatchers.Default) {
+                        val res = CinematicEngine.detectFacesFromBitmap(
+                            frame = snap,
+                            lockedFaceId = if (uiState.cineTrackingLocked) uiState.cineLockedFaceId else null,
+                            focusX = uiState.cineFocusX,
+                            focusY = uiState.cineFocusY,
+                            isFocusOnBackground = uiState.cineFocusTarget == FocusTargetType.BACKGROUND
+                        )
+                        snap.recycle()
+                        res
+                    }
+                    trackedFaces = detected
+                }
+            }
+            delay(220)
+        }
+    }
+
+    // 2. Auto-Portrait Detection in PHOTO Mode
     LaunchedEffect(uiState.mode, settings.autoPortraitInPhoto, textureViewRef, showSettingsScreen, showGalleryScreen) {
         if (uiState.mode != CameraMode.PHOTO || !settings.autoPortraitInPhoto || showSettingsScreen || showGalleryScreen) {
             uiState = uiState.copy(autoPortraitDetected = false, autoPortraitActive = false)
@@ -435,13 +467,12 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
         }
     }
 
-    // Sync runtime & Cinematic Pro parameters + live GPU style / Log / Preview LUT
+    // Sync Camera2 runtime parameters
     LaunchedEffect(
         settings, uiState.aspectRatio, uiState.style, uiState.styleTone, uiState.styleColor, uiState.stylePalette,
         uiState.portraitFStop, uiState.portraitLighting,
         uiState.cineResolution, uiState.cineFps, uiState.cineFStop, uiState.cineShutter,
-        uiState.cineWhiteBalance, uiState.cineLogEnabled, uiState.cinePreviewLut,
-        isVideoFamily, isCinematic, textureViewRef
+        uiState.cineWhiteBalance, uiState.cineLogEnabled
     ) {
         engine.updateRuntimeParams(
             newSettings = settings,
@@ -461,22 +492,50 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
             whiteBalance = uiState.cineWhiteBalance,
             logEnabled = uiState.cineLogEnabled
         )
+    }
+
+    // Apply Chained GPU AGSL Optical Bokeh + Apple Color Science Style directly on the 60fps TextureView!
+    LaunchedEffect(
+        textureViewRef, viewfinderSize, isTransitioning,
+        uiState.mode, uiState.style, uiState.styleTone, uiState.styleColor, uiState.stylePalette,
+        settings.proResLogMode, settings.liveCinematicBlur,
+        uiState.cineLogEnabled, uiState.cinePreviewLut, uiState.cineFStop,
+        uiState.cineFocusTarget, uiState.cineFocusX, uiState.cineFocusY,
+        uiState.portraitFStop, uiState.autoPortraitActive,
+        liveDepthMask, liveHasSubject
+    ) {
+        val tv = textureViewRef ?: return@LaunchedEffect
         val showFlatLog = (uiState.mode == CameraMode.VIDEO && settings.proResLogMode) ||
             (isCinematic && uiState.cineLogEnabled && !uiState.cinePreviewLut)
         val previewTone = if (isCinematic && uiState.cineLogEnabled && uiState.cinePreviewLut) -0.18f else uiState.styleTone
         val previewColor = if (isCinematic && uiState.cineLogEnabled && uiState.cinePreviewLut) 0.28f else uiState.styleColor
-
-        ImageProcessor.applyLiveStyleToView(
-            view = textureViewRef,
+        val styleMatrix = ImageProcessor.buildStyleColorMatrix(
             style = if (isCinematic && uiState.cineLogEnabled && uiState.cinePreviewLut) PhotographicStyle.STANDARD else uiState.style,
             tone = previewTone,
             color = previewColor,
             palette = uiState.stylePalette,
             isLogPreview = showFlatLog
         )
+
+        val bokehActive = !isTransitioning && ((isCinematic && settings.liveCinematicBlur) || isPortraitLive)
+        val activeFStop = if (isCinematic) uiState.cineFStop else uiState.portraitFStop
+        val activeTarget = if (isCinematic) uiState.cineFocusTarget else FocusTargetType.SUBJECT
+        val activeFx = if (isCinematic) uiState.cineFocusX else 0.5f
+        val activeFy = if (isCinematic) uiState.cineFocusY else 0.45f
+
+        gpuBokehController.applyEffect(
+            view = tv,
+            styleMatrix = styleMatrix,
+            bokehEnabled = bokehActive,
+            fStop = activeFStop,
+            maskBitmap = liveDepthMask,
+            hasSubject = liveHasSubject,
+            focusTarget = activeTarget,
+            focusX = activeFx,
+            focusY = activeFy
+        )
     }
 
-    // Recording Timer (pauses cleanly when isVideoPaused = true)
     LaunchedEffect(uiState.isRecording, uiState.isVideoPaused) {
         if (!uiState.isRecording) {
             uiState = uiState.copy(recordingSeconds = 0)
@@ -522,6 +581,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
             if (animate3dFlip) flipAnimTarget += 180f
             showCineProTray = false
             showNightTray = false
+            OpticalBokehEngine.resetLiveTemporalMask()
             uiState = uiState.copy(
                 mode = mode,
                 activeLens = safeLens,
@@ -642,8 +702,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
 
     fun triggerMainAction() {
         if (uiState.isCapturingNight) return
-
-        // If QuickTake is locked and user taps red square -> stop
         if (uiState.isRecording) {
             stopActiveVideo()
             return
@@ -691,7 +749,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                         countdownSeconds = 0
                     }
 
-                    // Check Night Mode activation in PHOTO mode
                     val useNight = uiState.mode == CameraMode.PHOTO &&
                         uiState.format != CaptureFormat.RAW &&
                         uiState.flashMode != FlashMode.ON &&
@@ -710,7 +767,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                         return@launch
                     }
 
-                    // Retina Flash for Front Selfie Camera
                     val useRetinaFlash = uiState.activeLens == LensChoice.FRONT &&
                         (uiState.flashMode == FlashMode.ON || (uiState.flashMode == FlashMode.AUTO && uiState.isLowLightDetected))
 
@@ -803,7 +859,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Top-Left Cluster: Format/Resolution Pill + Night Moon + Live Photo
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -864,7 +919,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                         }
                     }
 
-                    // Night Mode Yellow Moon Pill (appears in PHOTO mode when low light or active)
                     if (uiState.mode == CameraMode.PHOTO && (uiState.isLowLightDetected || uiState.nightMode != NightModeSetting.OFF) && !uiState.isRecording) {
                         Row(
                             modifier = Modifier
@@ -899,7 +953,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                         }
                     }
 
-                    // Live Photos concentric toggle (PHOTO mode)
                     if (uiState.mode == CameraMode.PHOTO && !uiState.isRecording) {
                         Box(
                             modifier = Modifier
@@ -936,7 +989,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     }
                 }
 
-                // Center: Recording Timer / AE-AF Lock / Status Toast
                 when {
                     uiState.isRecording -> {
                         val m = uiState.recordingSeconds / 60
@@ -983,7 +1035,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     }
                 }
 
-                // Top-Right Clean iOS 26 Pill Cluster (Indicators + 6-Dot Quick Menu; Long-Press 6-Dot = Settings)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (settings.showFlashIndicator && uiState.flashMode != FlashMode.OFF) {
                         Box(
@@ -1057,7 +1108,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                         }
                     }
 
-                    // iOS 26 6-Dot Menu Pill (Tap = Quick Controls + Settings, Long Press = Direct Settings)
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -1095,7 +1145,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                 }
             }
 
-            // VIEWFINDER AREA (Anti-squeeze + 3D Selfie Flip + Pinch-to-Zoom + Mode Swipe)
+            // VIEWFINDER AREA (Live 60fps GPU Optical Bokeh directly on TextureView!)
             BoxWithConstraints(
                 modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 4.dp),
                 contentAlignment = Alignment.Center
@@ -1117,7 +1167,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                             viewfinderSize = it
                             engine.configureTransform(it.width, it.height)
                         }
-                        // Pinch-to-Zoom anywhere on viewfinder
                         .pointerInput(uiState.activeLens, isCinematic, uiState.zoomDisplay) {
                             detectTransformGestures { _, _, zoomChange, _ ->
                                 if (abs(zoomChange - 1f) > 0.012f && uiState.activeLens != LensChoice.FRONT && uiState.mode != CameraMode.PANO) {
@@ -1134,7 +1183,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                                 }
                             }
                         }
-                        // Horizontal swipe on viewfinder to switch camera modes
                         .pointerInput(uiState.mode, uiState.isRecording, uiState.isCapturingPano) {
                             detectHorizontalDragGestures(
                                 onDragStart = { swipeAccum = 0f },
@@ -1195,7 +1243,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                             }
                         }
                 ) {
-                    // Counter-rotate internal graphics during 180-deg flip so image stays right-side-up
                     val flipNorm = ((flipRotationY % 360f) + 360f) % 360f
                     val innerMirror = if (flipNorm in 90f..270f) -1f else 1f
 
@@ -1227,16 +1274,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                             modifier = Modifier.fillMaxSize().blur(blurRadius)
                         )
 
-                        // LIVE CINEMATIC BOKEH LAYER (Real-time shallow depth of field preview!)
-                        if (isCinematic && settings.liveCinematicBlur && liveCineBokehBitmap != null && !isTransitioning) {
-                            Image(
-                                bitmap = liveCineBokehBitmap!!.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.FillBounds,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-
                         if (settings.showGrid && uiState.mode != CameraMode.PANO) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val c = Color(0x36FFFFFF)
@@ -1247,7 +1284,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                             }
                         }
 
-                        // Horizon Leveler OR Top-Down Dual Crosshair Leveler
                         if (settings.showLevel && uiState.mode != CameraMode.PANO && !uiState.isCapturingNight) {
                             if (isTopDownZenith) {
                                 ZenithDualCrosshairOverlay(
@@ -1319,7 +1355,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                             )
                         }
 
-                        // Bottom-Left Viewfinder Corner: Auto-Portrait (f) OR Macro Flower
                         Row(
                             modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1502,7 +1537,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     }
                 }
 
-                // 6-Dot Liquid Glass Quick Control Tray (includes Flash, Night, Timer, Aspect, Log, Settings)
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showQuickMenu,
                     enter = fadeIn(),
@@ -1580,7 +1614,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     }
                 }
 
-                // Night Mode Selector Tray
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showNightTray && uiState.mode == CameraMode.PHOTO,
                     enter = fadeIn(),
@@ -1596,7 +1629,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     )
                 }
 
-                // Photographic Styles 2D Pad Sheet
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showStylesTray && !isCinematic,
                     enter = fadeIn(),
@@ -1621,7 +1653,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     )
                 }
 
-                // Cinematic Mode Pro Controls Tray
                 androidx.compose.animation.AnimatedVisibility(
                     visible = isCinematic && showCineProTray,
                     enter = fadeIn(),
@@ -1675,7 +1706,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     PortraitControlBar(
                         fStop = uiState.portraitFStop,
                         lighting = uiState.portraitLighting,
-                        onFStopChange = { uiState = uiState.copy(portraitFStop = it) },
+                        onFStopChange = { uiState = uiState.copy(portraitFStop = (it * 10f).roundToInt() / 10f) },
                         onLightingChange = {
                             soundAndHaptics.tickHaptic()
                             uiState = uiState.copy(portraitLighting = it)
@@ -1684,7 +1715,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     )
                 }
 
-                // Floating Zoom Pills (rotate 90 deg in landscape) + Semicircular Zoom Wheel
                 if (uiState.activeLens != LensChoice.FRONT && !showStylesTray && uiState.mode != CameraMode.PANO) {
                     Column(
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
@@ -1784,7 +1814,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left: Internal Gallery OR Video Snapshot while recording
                     if (uiState.isRecording) {
                         Box(
                             modifier = Modifier
@@ -1828,7 +1857,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                         }
                     }
 
-                    // Center: iPhone QuickTake Liquid Glass Shutter
                     QuickTakeShutterButton(
                         isPhotoMode = (uiState.mode == CameraMode.PHOTO),
                         isVideoRed = isVideoFamily || uiState.isCapturingPano || uiState.isQuickTakeActive,
@@ -1850,7 +1878,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                         onBurstStop = { isBurstGestureActive = false }
                     )
 
-                    // Right: Pause/Resume during Recording (iOS 18/26) OR 3D Flip Camera
                     if (uiState.isRecording) {
                         Box(
                             modifier = Modifier
@@ -1903,7 +1930,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     }
                 }
 
-                // Bottom Mode Switcher
                 val scrollState = rememberScrollState(initial = 320)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(scrollState).padding(horizontal = 36.dp),
@@ -1947,10 +1973,8 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
             }
         }
 
-        // Warm full-screen Retina Flash overlay
         RetinaFlashOverlay(visible = uiState.showRetinaFlash)
 
-        // Fullscreen Settings Screen
         if (showSettingsScreen) {
             SettingsScreen(
                 settings = settings,
@@ -1967,7 +1991,6 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
             )
         }
 
-        // Fullscreen Internal Gallery Screen
         if (showGalleryScreen) {
             GalleryScreen(onClose = { showGalleryScreen = false })
         }
