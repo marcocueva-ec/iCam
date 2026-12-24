@@ -257,8 +257,8 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
         val tv = textureViewRef ?: return
         val bmp = tv.getBitmap(720, 960) ?: return
         panoSlices.add(bmp)
-        uiState = uiState.copy(panoProgress = (panoSlices.size / 22f).coerceIn(0f, 1f))
-        if (panoSlices.size >= 22) finishPanorama()
+        uiState = uiState.copy(panoProgress = (panoSlices.size / 36f).coerceIn(0f, 1f))
+        if (panoSlices.size >= 36) finishPanorama()
     }
 
     DisposableEffect(Unit) {
@@ -269,7 +269,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                 if (uiState.isCapturingPano && delta > 0f) {
                     panoYawAccum += delta
                     if (panoYawAccum >= panoNextCaptureYaw) {
-                        panoNextCaptureYaw += 4.2f
+                        panoNextCaptureYaw += 3.0f
                         scope.launch(Dispatchers.Main) { capturePanoSlice() }
                     }
                 }
@@ -730,7 +730,7 @@ fun ICamScreen(volumeTrigger: Int, burstTrigger: Int) {
                     panoSlices.forEach { it.recycle() }
                     panoSlices.clear()
                     panoYawAccum = 0f
-                    panoNextCaptureYaw = 4.2f
+                    panoNextCaptureYaw = 3.0f
                     engine.lockForPanorama(true)
                     soundAndHaptics.playVideoChime(isStart = true)
                     uiState = uiState.copy(isCapturingPano = true, panoProgress = 0.04f)
